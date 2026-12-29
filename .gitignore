@@ -3,10 +3,15 @@
 /out/
 /refs/
 /PLAN.md
+/windows.md
 *.wasm
 *.app
 *.zip
 *.dmg
+*.exe
+*.obj
+*.pdb
+*.lib
 # never: keys, certificates, a home folder of the app
 *.pem
 *.p12

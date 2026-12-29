@@ -1,0 +1,61 @@
+name: Windows Build & Test
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [windows]
+  pull_request:
+    branches: [windows]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Blood 0.0.23
+        shell: pwsh
+        run: |
+          $dest = "$env:LOCALAPPDATA\Programs\Blood-0.0.23"
+          $zip = "$env:TEMP\blood-0.0.23-windows-x86_64.zip"
+          curl.exe -fsSL -o $zip "https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-windows-x86_64.zip"
+          $got = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          if ($got -ne "5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc") { throw "Blood 0.0.23 SHA256 mismatch: $got" }
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          tar.exe -xf $zip -C $dest
+          Remove-Item $zip -Force
+          "$dest\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build Bloodify.exe
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File app\bloodify\build.ps1
+
+      - name: Run Windows Unit Tests
+        shell: pwsh
+        run: |
+          $failed = @()
+          foreach ($suite in 'sound', 'librespot', 'soloist', 'visuals/d3d', 'app/wire', 'app/bloodify') {
+            blood test $suite
+            if ($LASTEXITCODE) { $failed += $suite }
+          }
+          if ($failed) { throw "Failed: $($failed -join ', ')" }
+
+      - name: Package Portable Zip & SHA256
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out\release | Out-Null
+          $zip = "out\release\Bloodify-windows-x64.zip"
+          Compress-Archive -Path out\Bloodify -DestinationPath $zip -Force
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          "$hash  Bloodify-windows-x64.zip" | Out-File -FilePath "$zip.sha256" -Encoding ascii
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Bloodify-windows-x64
+          path: |
+            out/release/Bloodify-windows-x64.zip
+            out/release/Bloodify-windows-x64.zip.sha256
