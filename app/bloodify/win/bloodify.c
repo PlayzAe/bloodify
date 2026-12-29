@@ -237,6 +237,21 @@ static void taskbar_show_playing(int32_t state) {
     ReleaseSRWLockExclusive(&g_thumb_lock);
 }
 
+// Shows the song's progress on the taskbar icon (green while playing, yellow while paused, cleared when stopped).
+static void taskbar_show_progress(double length, double at, int32_t state) {
+    AcquireSRWLockExclusive(&g_thumb_lock);
+    if (g_taskbar && g_thumb_window) {
+        if (state == 0 || length <= 0.0 || isnan(length) || isnan(at)) {
+            g_taskbar->lpVtbl->SetProgressState(g_taskbar, g_thumb_window, TBPF_NOPROGRESS);
+        } else {
+            double clamped = at < 0.0 ? 0.0 : (at > length ? length : at);
+            g_taskbar->lpVtbl->SetProgressState(g_taskbar, g_thumb_window, state == 1 ? TBPF_NORMAL : TBPF_PAUSED);
+            g_taskbar->lpVtbl->SetProgressValue(g_taskbar, g_thumb_window, (ULONGLONG)(clamped * 1000.0), (ULONGLONG)(length * 1000.0));
+        }
+    }
+    ReleaseSRWLockExclusive(&g_thumb_lock);
+}
+
 // A notification arrives again when Explorer starts afresh or the taskbar's ink changes.
 static void setup_taskbar(HWND h, bool fresh) {
     if (!h) return;
@@ -497,7 +512,10 @@ static void use_now(const uint8_t *name, size_t nn, const uint8_t *by, size_t bn
     g_thumb_state = state;
     taskbar_show_playing(state);
     if (!g_controls) return;
-    if (remember) put_place(length, at);
+    if (remember) {
+        put_place(length, at);
+        taskbar_show_progress(length, at, state);
+    }
     g_controls->lpVtbl->put_IsEnabled(g_controls, state != 0);
     g_controls->lpVtbl->put_PlaybackStatus(g_controls, state == 0 ? MediaPlaybackStatus_Closed : state == 1 ? MediaPlaybackStatus_Playing : MediaPlaybackStatus_Paused);
     Panel *p = NULL;
