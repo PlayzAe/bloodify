@@ -628,10 +628,25 @@ static LRESULT CALLBACK beside(HWND w, UINT m, WPARAM a, LPARAM b, UINT_PTR id, 
     return DefSubclassProc(w, m, a, b);
 }
 
+// Dark title bar on Windows 10 and 11, matching Bloodify's dark background (#0a0708).
+static void apply_dark_titlebar(HWND w) {
+    HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!dwm) return;
+    HRESULT(WINAPI *set_attr)(HWND, DWORD, LPCVOID, DWORD) = (void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    if (set_attr) {
+        BOOL dark = TRUE;
+        if (FAILED(set_attr(w, 20, &dark, sizeof dark))) set_attr(w, 19, &dark, sizeof dark);
+        COLORREF cap = RGB(0x0a, 0x07, 0x08);
+        set_attr(w, 35, &cap, sizeof cap);
+    }
+    FreeLibrary(dwm);
+}
+
 int32_t bl_setup(uint64_t host) {
     atomic_store(&g_host, host);
     g_window = ui_win_hwnd_for_host(host);
     if (!g_window) return 0;
+    apply_dark_titlebar(g_window);
     SetWindowSubclass(g_window, beside, 1, 0);
     g_taskbar_created = RegisterWindowMessageW(L"TaskbarButtonCreated");
     // The title bar and taskbar's hover both need an icon. Use the program's own resource rather than rely on the loose
