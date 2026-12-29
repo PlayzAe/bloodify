@@ -405,9 +405,10 @@ static HANDLE rpc_connect(const char *client_id) {
     return INVALID_HANDLE_VALUE;
 }
 
-static void load_discord_id(char *out, size_t cap) {
+// Discord shows only programs it knows. Until Bloodify has an ID of its own there, everybody brings theirs.
+static bool load_discord_id(char *out, size_t cap) {
     DWORD n = GetEnvironmentVariableA("BLOODIFY_DISCORD_CLIENT_ID", out, (DWORD)cap);
-    if (n > 0 && n < cap && is_valid_discord_id(out, (size_t)n)) return;
+    if (n > 0 && n < cap && is_valid_discord_id(out, (size_t)n)) return true;
     wchar_t path[MAX_PATH + 48];
     if (app_file(L"discord_id.txt", path, MAX_PATH + 48)) {
         HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -417,21 +418,18 @@ static void load_discord_id(char *out, size_t cap) {
                 out[r] = 0;
                 while (r > 0 && (out[r - 1] == '\r' || out[r - 1] == '\n' || out[r - 1] == ' ')) out[--r] = 0;
                 CloseHandle(f);
-                if (is_valid_discord_id(out, (size_t)r)) return;
+                if (is_valid_discord_id(out, (size_t)r)) return true;
             } else CloseHandle(f);
         }
     }
-    // Default Bloodify Discord Application ID (overridable via BLOODIFY_DISCORD_CLIENT_ID or discord_id.txt).
-    strncpy_s(out, cap, "1346251982375026748", _TRUNCATE);
+    return false;
 }
 
 static DWORD WINAPI discord_worker(void *arg) {
-    (void)arg;
     HANDLE pipe = INVALID_HANDLE_VALUE;
     uint64_t sent_rev = 0;
     uint32_t nonce = 1;
-    char client_id[64];
-    load_discord_id(client_id, sizeof client_id);
+    const char *client_id = arg;
     while (!atomic_load(&g_rpc_stop)) {
         bool want = atomic_load(&g_rpc_on) && !atomic_load(&g_private);
         char name[256], by[256], album[256];
@@ -646,7 +644,7 @@ static void show_tray_menu(HWND w) {
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, CMD_TRAY_VIS, L"Visualizer");
     AppendMenuW(m, MF_STRING | (atomic_load(&g_topmost) ? MF_CHECKED : 0), CMD_TRAY_TOP, L"Always on top");
-    AppendMenuW(m, MF_STRING | (atomic_load(&g_rpc_on) ? MF_CHECKED : 0), CMD_TRAY_RPC, L"Discord Rich Presence");
+    if (g_rpc_thread) AppendMenuW(m, MF_STRING | (atomic_load(&g_rpc_on) ? MF_CHECKED : 0), CMD_TRAY_RPC, L"Discord Rich Presence");
     AppendMenuW(m, MF_STRING | (atomic_load(&g_private) ? MF_CHECKED : 0), CMD_TRAY_PRIV, L"Private Session");
     AppendMenuW(m, MF_STRING | (atomic_load(&g_close_to_tray) ? MF_CHECKED : 0), CMD_TRAY_CLOSE_TRAY, L"Close button minimizes to tray");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -1212,9 +1210,10 @@ int32_t bl_setup(uint64_t host) {
     RegisterHotKey(g_window, HK_VIS, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V');
     RegisterHotKey(g_window, HK_PLAY, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE);
     RegisterHotKey(g_window, HK_TOP, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'T');
-    if (!g_rpc_ev) {
+    static char discord_id[64];
+    if (!g_rpc_ev && load_discord_id(discord_id, sizeof discord_id)) {
         g_rpc_ev = CreateEventW(NULL, FALSE, FALSE, NULL);
-        if (g_rpc_ev) g_rpc_thread = CreateThread(NULL, 0, discord_worker, NULL, 0, NULL);
+        if (g_rpc_ev) g_rpc_thread = CreateThread(NULL, 0, discord_worker, discord_id, 0, NULL);
     }
     take_place();
     vd_window(g_window);

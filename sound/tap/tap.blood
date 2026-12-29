@@ -64,9 +64,9 @@ pub fn Tap.state(t: Tap) -> TapState needs { Mac } {
     TapState { open: r.open != 0, open_ms: r.open_ms, quiet_ms: r.quiet_ms, waiting: r.waiting, error: r.error }
 }
 
-/// Passes on what has come, equalized: into `s`, and in `block` for the pictures (before the volume).
+/// Passes on what has come, through the effects and the equalizer: into `s`, and in `block` for the pictures (before the volume).
 /// While `s` is paused what comes is dropped, as Soloist plays on until it is told, too.
-pub fn Tap.flow(mut t: Tap, s: Speaker, mut eq: Eq, mut block: Vec<f32>) needs { Mac } {
+pub fn Tap.flow(mut t: Tap, s: Speaker, mut fx: Fx, mut eq: Eq, mut block: Vec<f32>) needs { Mac } {
     let st = s.state()
     // The two clocks may differ a little: too much waiting is dropped, with a fade.
     if !st.playing || st.queued > 3 * CUSHION {
@@ -82,6 +82,7 @@ pub fn Tap.flow(mut t: Tap, s: Speaker, mut eq: Eq, mut block: Vec<f32>) needs {
     if t.filling && t.state().waiting < CUSHION { return }
     t.filling = false
     let _ = tap_read(t, mut block)
+    fx.process(mut block)
     eq.process(mut block)
     let _ = s.write(block)
 }

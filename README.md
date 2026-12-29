@@ -57,7 +57,7 @@
 - Home with All, Music and Podcasts, stations, mixes and shows
 - Smart Shuffle, which mixes in songs like the one you hear; Autoplay when a list ends; "Don't play this artist"
 - BloodDJ: a mix from your liked songs or your folders that changes its direction every four songs
-- Karaoke, mono, loudness, a fade-in between songs, and speed from 0.75× to 2×. These work on Bloodify's own player, not with Soloist
+- Karaoke, mono and reverb, with Soloist too when Bloodify may hear it; crossfade, loudness and speed from 0.75× to 2× on Bloodify's own player only
 - A sleep timer, an A-B loop, a Private Session and an offline mode for your own files
 - Songs from folders on your computer: MP3, AAC, ALAC, FLAC, WAV; AIFF on the Mac
 - Media keys, and what plays in Control Center or in Windows' own panel
@@ -154,7 +154,7 @@ Only on Windows:
 - Folders dropped on the window are added to your songs
 - Keys that work in any program, with Ctrl Alt: → and ← for the next song and the one before, Space to play, ↑ ↓ for the volume, L to like, V for the visualizer, T to stay on top
 - The visualizer rests while a game has the full screen
-- WASAPI exclusive mode, off at first
+- WASAPI exclusive mode, off at first; an output that refuses it plays in the usual way
 - `now_playing.txt` and `now_playing.json` in `%LOCALAPPDATA%\Bloodify`, for OBS and Rainmeter
 - Discord Rich Presence, with the ID of a Discord application of your own in `%LOCALAPPDATA%\Bloodify\discord_id.txt`
 

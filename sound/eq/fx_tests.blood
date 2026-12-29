@@ -1,0 +1,30 @@
+namespace sound
+
+test "effects: nothing on changes nothing, mono is one channel, karaoke keeps the sides and not the middle" {
+    let x = Fx {}
+    let a: Vec<f32> = [0.5, -0.25, 0.1, 0.3]
+    x.process(mut a)
+    assert a == [0.5, -0.25, 0.1, 0.3]
+    x.set(true, false, false)
+    x.process(mut a)
+    assert a[0] == 0.125 && a[1] == 0.125 && a[2] == a[3]
+    x.set(false, true, false)
+    // A voice in the middle at 11 kHz goes; the same at the sides stays.
+    let voice: Vec<f32> = []
+    let sides: Vec<f32> = []
+    for i in 0u64..4000 {
+        let s: f32 = if i % 4 < 2 { 0.5 } else { -0.5 }
+        voice.push(s)
+        voice.push(s)
+        sides.push(s)
+        sides.push(0.0 - s)
+    }
+    x.process(mut voice)
+    x.process(mut sides)
+    for i in 7000u64..8000 { assert voice[i].abs() < 0.05 && sides[i].abs() > 0.5 }
+    x.set(false, false, true)
+    let hit: Vec<f32> = Vec.filled(10_000, 0.0)
+    hit[0] = 1.0
+    x.process(mut hit)
+    assert hit[2053 * 2] > 0.2
+}

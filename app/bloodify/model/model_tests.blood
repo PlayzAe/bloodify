@@ -704,3 +704,13 @@ test "200 rapid skips debounce to 1 Play order, expanding lyrics closes right ly
     s.news(.FallbackReady { ticket: 99, path: "C:\\cache\\fb_123.m4a", source: "iTunes" }, mut cmds)
     assert s.orders.any({ o => o is .Play { uri, .. } && uri == "file:C:\\cache\\fb_123.m4a" })
 }
+
+test "how often an artist was heard is still known at the next start" {
+    let s = State {}
+    let n = s.lib.songs.put(Song { uri: "spotify:track:z", name: "Z", by: "Sade", ms: 60_000 })
+    s.record_play(n)
+    s.record_play(n)
+    let t = State {}
+    t.restore(s.saved())
+    assert t.stats_plays == 2 && t.stats_artists.get_cloned("Sade") == .Some(2)
+}

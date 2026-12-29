@@ -1,0 +1,65 @@
+/// Changes to the whole sound besides the equalizer: one channel, less of the voice in the middle, a small room.
+namespace sound
+
+const ROOM_L: u64 = 2053
+const ROOM_R: u64 = 1687
+
+pub struct Fx {
+    pub mono: bool = false
+    pub karaoke: bool = false
+    priv room: bool = false
+    priv low: f32 = 0.0
+    priv left: Vec<f32> = []
+    priv right: Vec<f32> = []
+    priv at: u64 = 0
+}
+
+pub fn Fx.new() -> Fx { Fx {} }
+
+pub fn Fx.set(mut x: Fx, mono: bool, karaoke: bool, room: bool) {
+    x.mono = mono
+    x.karaoke = karaoke
+    // What the room still held belongs to another time.
+    if room && !x.room {
+        x.left = Vec.filled(ROOM_L, 0.0)
+        x.right = Vec.filled(ROOM_R, 0.0)
+        x.at = 0
+    }
+    x.room = room
+}
+
+/// Interleaved stereo.
+pub fn Fx.process(mut x: Fx, mut samples: [f32]) {
+    if !x.mono && !x.karaoke && !x.room { return }
+    let i: u64 = 0
+    while i + 1 < samples.len() {
+        let l = samples[i]
+        let r = samples[i + 1]
+        // The voice is mostly in the middle: only the bass of the middle stays (below 220 Hz), and the sides.
+        if x.karaoke {
+            let side = (l - r) * 0.575
+            x.low += ((l + r) * 0.5 - x.low) * 0.031
+            l = x.low + side
+            r = x.low - side
+        }
+        if x.mono {
+            let m = (l + r) * 0.5
+            l = m
+            r = m
+        }
+        if x.room {
+            let il = x.at % ROOM_L
+            let ir = x.at % ROOM_R
+            let dl = x.left[il]
+            let dr = x.right[ir]
+            x.left[il] = std.f32.clamp(l + dr * 0.36, -1.5, 1.5)
+            x.right[ir] = std.f32.clamp(r + dl * 0.36, -1.5, 1.5)
+            l = std.f32.clamp(l * 0.82 + dl * 0.26, -1.0, 1.0)
+            r = std.f32.clamp(r * 0.82 + dr * 0.26, -1.0, 1.0)
+            x.at += 1
+        }
+        samples[i] = l
+        samples[i + 1] = r
+        i += 2
+    }
+}

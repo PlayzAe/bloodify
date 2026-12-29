@@ -690,7 +690,7 @@ pub struct AudioDsp {
     /// 0 = Off, 1 = Normal, 2 = Quiet (-5 dB), 3 = Loud (+3 dB)
     pub norm: u8 = 1
     pub reverb: bool = false
-    /// Crossfade fade-in duration in seconds (0, 3, 6, 9, 12).
+    /// For how many seconds one song goes over into the next (0, 3, 6, 9, 12).
     pub crossfade_s: u8 = 0
     /// Speed preset: 0=0.75x, 1=0.85x, 2=1.0x, 3=1.15x, 4=1.25x, 5=1.5x, 6=2.0x
     pub speed: u8 = 2

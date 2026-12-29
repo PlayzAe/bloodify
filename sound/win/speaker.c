@@ -80,7 +80,7 @@ struct sm_speaker {
     _Atomic uint64_t latency; // ns from the callback's time to the ear
 
     HANDLE thread, wish, room_there, ready;
-    bool raw, exclusive_on;
+    bool raw, exclusive_on, exclusive_no; // no: this output refused it, and is not asked again
     int fmt_mode; // 0 = f32, 1 = s24-in-32, 2 = s16
     float *scratch;
     uint32_t scratch_frames;
@@ -477,13 +477,16 @@ static HRESULT open_device(struct sm_speaker *s) {
     s->device = default_device(s);
     if (!s->device) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
     s->fmt_mode = 0;
-    s->exclusive_on = false;
+    s->exclusive_on = s->exclusive_no = false;
     HRESULT e = s->device->lpVtbl->GetId(s->device, &s->id);
     if (SUCCEEDED(e)) e = s->device->lpVtbl->Activate(s->device, &ours_client, CLSCTX_ALL, NULL, (void **)&s->client);
     bool want_excl = atomic_load_explicit(&g_exclusive_want, memory_order_acquire);
     if (SUCCEEDED(e) && want_excl && SUCCEEDED(try_exclusive(s))) {
         // Exclusive mode initialized cleanly.
     } else {
+        s->exclusive_no = want_excl;
+        // The refusal may have cost us the client.
+        if (SUCCEEDED(e) && !s->client) e = s->device->lpVtbl->Activate(s->device, &ours_client, CLSCTX_ALL, NULL, (void **)&s->client);
         IAudioClient2 *more = NULL;
         if (s->raw && SUCCEEDED(e) && SUCCEEDED(s->client->lpVtbl->QueryInterface(s->client, &ours_client2, (void **)&more))) {
             // An output that doesn't know it says no, and then plays it like anything else.
@@ -553,7 +556,9 @@ static uint64_t step(struct sm_speaker *s) {
         }
     }
     // Reopen cleanly if Exclusive Mode was toggled at runtime.
-    if (s->client && !s->hold && s->exclusive_on != atomic_load_explicit(&g_exclusive_want, memory_order_acquire)) {
+    bool want_excl = atomic_load_explicit(&g_exclusive_want, memory_order_acquire);
+    if (!want_excl) s->exclusive_no = false;
+    if (s->client && !s->hold && s->exclusive_on != (want_excl && !s->exclusive_no)) {
         s->hold = true;
         s->hold_since = now;
     }

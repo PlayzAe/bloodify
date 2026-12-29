@@ -29,6 +29,7 @@ priv linear struct Solo {
     /// The process that is tapped, or whose tap failed.
     tapped: i32 = 0
     eq: sound.Eq
+    fx: sound.Fx
     block: Vec<f32>
     volume: f64 = 1.0
     // What plays: Bloodify's number for it, its address here and as Soloist calls it, which may be another release.
@@ -181,7 +182,8 @@ priv fn Solo.obey(mut p: Solo, o: Order) needs { SoloWorld } {
             if p.s.pid() is .Some(_) { p.level() }
         }
         .Eq(c) => p.eq.set_curve(c)
-        .Dsp(_) => {}
+        // Soloist keeps its own time, so speed, loudness and crossfade are not ours here.
+        .Dsp(c) => p.fx.set(c.mono, c.karaoke, c.reverb)
         .Stop => {
             p.on = false
             p.ticket = 0
@@ -322,7 +324,7 @@ priv fn Solo.look(mut p: Solo, news: std.sync.Channel<News>, told: std.sync.Chan
     let (deaf, gone) = (false, false)
     let tap = std.mem.replace(mut p.tap, .None)
     if move tap is .Some(t) { if p.speaker is .Some(x) {
-        t.flow(x, mut p.eq, mut p.block)
+        t.flow(x, mut p.fx, mut p.eq, mut p.block)
         if !p.block.is_empty() { ring.with { mut r => r.add(p.block) } }
         let t_now = std.sys.Clock.now()
         if !p.begun || !p.on || p.thin { p.still = t_now }
@@ -360,7 +362,7 @@ priv fn Solo.end(move p: Solo) needs { SoloWorld } {
 
 /// The thread. `silent` never touches the Mac's sound.
 pub fn solo_on(silent: bool, config: soloist.Config, inbox: std.sync.Channel<ToSolo>, news: std.sync.Channel<News>, told: std.sync.Channel<Told>, now: std.sync.Mutex<Now>, ring: std.sync.Mutex<Ring>, wake: () -> ()) needs { SoloWorld } {
-    let p = Solo { s: soloist.Soloist.new(config.clone()), check: .None, tap: .None, speaker: .None, eq: sound.Eq.new(), hears: .Unknown, block: [], next: .None, stale: [], sought: .None }
+    let p = Solo { s: soloist.Soloist.new(config.clone()), check: .None, tap: .None, speaker: .None, eq: sound.Eq.new(), fx: sound.Fx.new(), hears: .Unknown, block: [], next: .None, stale: [], sought: .None }
     defer Solo.end(move p)
     loop {
         let nap = if p.tap is .Some(_) { 20 } else if p.hears is .Asking { 50 } else { p.s.wait_ms() }

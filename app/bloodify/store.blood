@@ -4,6 +4,8 @@ namespace bloodify
 @derive(std.Json)
 pub struct Moved { pub name: str, pub to: f64 }
 
+/// How often an artist was heard here.
+@derive(std.Json) pub struct ArtistPlays { pub name: str, pub plays: u64 }
 /// A list that isn't in its own order; `by` is a place in `COLS`.
 @derive(std.Json)
 pub struct SortKept { pub list: str, pub by: u64, pub down: bool }
@@ -63,6 +65,7 @@ pub struct Saved {
     pub dsp_speed: u64 = 2
     pub stats_plays: u64 = 0
     pub stats_sec: u64 = 0
+    pub stats_artists: Vec<ArtistPlays> = []
     pub compact_list: bool = false
     pub blocked_artists: Vec<str> = []
 }
@@ -82,7 +85,7 @@ pub fn State.saved(s: State) -> Saved {
         open: [x.clone() for x in s.browse.open.items_view()], side_wide: s.side_wide.to_f64(), side_small: s.side_small, right_wide: s.right_wide.to_f64(),
         look: if s.looks.at < s.looks.all.len() { s.looks.all[s.looks.at].id.clone() } else { s.look_wanted.clone() },
         folders: s.folders.clone(), guest: s.guest, solo: if s.solo.on { 3 } else if s.solo.done { 2 } else if s.solo.begun { 1 } else { 0 }, keys_for: "${s.keys_for}", told_for: "${s.told_for}", solo_hears: match s.solo.settled { .Yes => 1, .No => 2, _ => 0 }, searches: s.searches.clone(), from: s.queue.from.clone(), from_name: s.queue.from_name.clone(), at_ms: s.play.at_ms, went: [x for x in s.went],
-        autoplay: s.autoplay, exclusive: s.exclusive, dsp_mono: s.dsp.mono, dsp_karaoke: s.dsp.karaoke, dsp_norm: s.dsp.norm.to_u64(), dsp_reverb: s.dsp.reverb, dsp_crossfade: s.dsp.crossfade_s.to_u64(), dsp_speed: s.dsp.speed.to_u64(), stats_plays: s.stats_plays, stats_sec: s.stats_sec, compact_list: s.compact_list, blocked_artists: [a.clone() for a in s.blocked_artists.items_view()],
+        autoplay: s.autoplay, exclusive: s.exclusive, dsp_mono: s.dsp.mono, dsp_karaoke: s.dsp.karaoke, dsp_norm: s.dsp.norm.to_u64(), dsp_reverb: s.dsp.reverb, dsp_crossfade: s.dsp.crossfade_s.to_u64(), dsp_speed: s.dsp.speed.to_u64(), stats_plays: s.stats_plays, stats_sec: s.stats_sec, stats_artists: [ArtistPlays { name: k.clone(), plays: s.stats_artists.get_cloned(k) ?? 0 } for k in s.stats_artists.keys_view()], compact_list: s.compact_list, blocked_artists: [a.clone() for a in s.blocked_artists.items_view()],
     }
     for u in s.sorts.keys_view() { if s.sorts.get_cloned(u) is .Some(o) { x.sorts.push(SortKept { list: u.clone(), by: COLS.find_index({ c => c == o.by }) ?? 0, down: o.down }) } }
     for b in s.eq.bands { x.eq.push(b) }
@@ -142,6 +145,7 @@ pub fn State.restore(mut s: State, x: Saved) {
     }
     s.stats_plays = x.stats_plays
     s.stats_sec = x.stats_sec
+    for a in x.stats_artists { s.stats_artists.insert(a.name.clone(), a.plays) }
     s.compact_list = x.compact_list
     for a in x.blocked_artists { s.blocked_artists.insert(a.clone()) }
     let context: Vec<u32> = []

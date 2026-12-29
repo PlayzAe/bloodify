@@ -14,6 +14,8 @@ pub enum ToPlayer {
     Warm(str)
     Opened { uri: str, song: librespot.Song }
     NotOpened { uri: str, why: str, passing: bool, refused: Refused = .No }
+    /// Newer songs came before it. If it is wanted after all, it is asked for again.
+    Dropped(str)
     Quit
 }
 
@@ -86,6 +88,8 @@ linear struct Reel {
     decoder: vorbis.Decoder
     /// The song's frame that its first sample here is.
     base: u64
+    /// Its next frame.
+    at: u64
     over: bool
 }
 
@@ -103,11 +107,13 @@ pub linear struct Deck {
     priv pulled: Vec<f32>
     priv eq: sound.Eq
     priv dsp: AudioDsp
-    priv kar_lp_l: f32
-    priv rev_l: Vec<f32>
-    priv rev_r: Vec<f32>
-    priv rev_at: u64
-    priv fade_in: u64
+    priv fx: sound.Fx
+    /// The song that fades out under the one that has begun, what was read of it ahead, and how far the fade is.
+    priv tail: Option<Reel>
+    priv tail_block: Vec<f32>
+    priv tail_piece: Vec<f32>
+    priv fade_at: u64
+    priv fade_len: u64
     priv spd_pos: f32
     priv spd_prev: [f32; 2]
     priv volume: f64
@@ -151,7 +157,7 @@ pub fn Deck.new(silent: bool) -> Deck {
     let eq = sound.Eq.new()
     eq.settle()
     Deck {
-        speaker: .None, silent, pulled: [], eq, dsp: AudioDsp {}, kar_lp_l: 0.0, rev_l: [], rev_r: [], rev_at: 0, fade_in: 0, spd_pos: 0.0, spd_prev: [0.0, 0.0], volume: 0.35, gain: 1.0, reel: .None, want: .None, next: .None, primed: .None, parked: [], asked: [], piece: Vec.filled(16_384, 0), block: [], sent: 0,
+        speaker: .None, silent, pulled: [], eq, dsp: AudioDsp {}, fx: sound.Fx.new(), tail: .None, tail_block: [], tail_piece: [], fade_at: 0, fade_len: 0, spd_pos: 0.0, spd_prev: [0.0, 0.0], volume: 0.35, gain: 1.0, reel: .None, want: .None, next: .None, primed: .None, parked: [], asked: [], piece: Vec.filled(16_384, 0), block: [], sent: 0,
         written: 0, began: 0, base: 0, heard_ticket: 0, follows: .None, playing: false, started: false, since: 0, thin: false, turn: 1, nth: 0, done: false, tend_at: 0, tend_next_at: 0, took_ms: 0, opening: 0, speaker_ms: 0,
     }
 }
@@ -163,9 +169,10 @@ priv fn Reel.close(move r: Reel) needs { sound.Mac, librespot.Web, librespot.Dis
 }
 
 pub fn Deck.close(move d: Deck) needs { sound.Mac, librespot.Web, librespot.Disk } {
-    let Deck { speaker, reel, parked, .. } = move d
+    let Deck { speaker, reel, tail, parked, .. } = move d
     if move speaker is .Some(s) { sound.Speaker.close(move s) }
     if move reel is .Some(r) { Reel.close(move r) }
+    if move tail is .Some(r) { Reel.close(move r) }
     for p in mut parked { p.song.close() }
 }
 
@@ -189,8 +196,16 @@ priv fn Deck.drop_reel(mut d: Deck) needs { sound.Mac, librespot.Web, librespot.
     if move old is .Some(r) { Reel.close(move r) }
 }
 
+priv fn Deck.drop_tail(mut d: Deck) needs { sound.Mac, librespot.Web, librespot.Disk } {
+    let old = std.mem.replace(mut d.tail, .None)
+    if move old is .Some(r) { Reel.close(move r) }
+    d.tail_block.clear()
+    d.fade_len = 0
+}
+
 /// Silence, and nothing left of what was written.
-priv fn Deck.hush(mut d: Deck, ring: std.sync.Mutex<Ring>) needs { sound.Mac } {
+priv fn Deck.hush(mut d: Deck, ring: std.sync.Mutex<Ring>) needs { sound.Mac, librespot.Web, librespot.Disk } {
+    d.drop_tail()
     if d.speaker is .Some(s) {
         s.pause()
         s.flush()
@@ -273,6 +288,11 @@ pub fn Deck.take(mut d: Deck, move m: ToPlayer, ring: std.sync.Mutex<Ring>, erra
                 }
             }
         }
+        .Dropped(uri) => {
+            d.asked.retain { x => x != uri }
+            let wanted = (if d.want is .Some(w) { w.uri == uri } else { false }) || (if d.next is .Some((_, u)) { u == uri } else { false })
+            if wanted { d.ask(uri, errands) }
+        }
         .NotOpened { uri, why, passing, refused } => {
             d.asked.retain { x => x != uri }
             let want = d.want.clone()
@@ -351,11 +371,7 @@ priv fn Deck.obey(mut d: Deck, o: Order, ring: std.sync.Mutex<Ring>, errands: st
         .Eq(c) => d.eq.set_curve(c)
         .Dsp(cfg) => {
             d.dsp = cfg
-            if cfg.reverb && d.rev_l.is_empty() {
-                d.rev_l = Vec.filled(2053, 0.0)
-                d.rev_r = Vec.filled(1687, 0.0)
-                d.rev_at = 0
-            }
+            d.fx.set(cfg.mono, cfg.karaoke, cfg.reverb)
         }
         .Stop => {
             d.playing = false
@@ -394,7 +410,6 @@ priv fn Deck.begin(mut d: Deck, w: Wanted, move song: Vec<librespot.Song>, ring:
         return
     } }
     d.put_reel(move r)
-    d.fade_in = 0
     d.heard_ticket = w.ticket
     d.since = w.since
     d.base = 0
@@ -408,7 +423,7 @@ priv fn Deck.begin(mut d: Deck, w: Wanted, move song: Vec<librespot.Song>, ring:
 priv fn open_reel(ticket: u64, uri: str, move song: Vec<librespot.Song>) -> Reel needs { DeckWorld } fails { sound.Error } {
     let file: Option<sound.File> = if uri.starts_with("file:") { .Some(sound.File.open(uri.replace("file:", ""))?) } else { .None }
     for g in mut song { if g.position() != 0 { g.seek(0) } }
-    Reel { ticket, uri: uri.clone(), song, file: move file, decoder: vorbis.Decoder.new(), base: 0, over: false }
+    Reel { ticket, uri: uri.clone(), song, file: move file, decoder: vorbis.Decoder.new(), base: 0, at: 0, over: false }
 }
 
 priv fn Deck.seek(mut d: Deck, ms: u64, ring: std.sync.Mutex<Ring>) needs { DeckWorld } {
@@ -440,6 +455,7 @@ priv fn Deck.seek(mut d: Deck, ms: u64, ring: std.sync.Mutex<Ring>) needs { Deck
             r.put_file(move f)
         }
         r.over = false
+        r.at = frame
         d.base = frame
         d.heard_ticket = r.ticket
         d.since = 0
@@ -452,6 +468,12 @@ priv struct Broken { why: str, passing: bool }
 
 /// Puts the reel's next samples into `block`.
 priv fn Reel.read(mut r: Reel, mut block: Vec<f32>, mut piece: Vec<u8>) -> Got needs { DeckWorld } fails { Broken } {
+    let got = r.take(mut block, mut piece)?
+    if got is .Some { r.at += block.len() / 2 }
+    got
+}
+
+priv fn Reel.take(mut r: Reel, mut block: Vec<f32>, mut piece: Vec<u8>) -> Got needs { DeckWorld } fails { Broken } {
     if r.over { return .Over }
     let file = std.mem.replace(mut r.file, .None)
     if move file is .Some(f) {
@@ -527,7 +549,6 @@ priv fn speed_ratio(code: u8) -> f32 {
 
 priv fn Deck.apply_dsp(mut d: Deck) {
     let cfg = d.dsp
-    if !cfg.mono && !cfg.karaoke && !cfg.reverb && cfg.crossfade_s == 0 && cfg.speed == 2 { return }
     // Playback speed / pitch resampler (linear interpolation, interleaved stereo).
     if cfg.speed != 2 && d.block.len() >= 4 {
         let ratio = speed_ratio(cfg.speed)
@@ -549,48 +570,70 @@ priv fn Deck.apply_dsp(mut d: Deck) {
         d.spd_pos = pos - frames.to_f32()
         d.block = out
     }
-    let frames = d.block.len() / 2
-    let fade_total = cfg.crossfade_s.to_u64() * 44_100
-    for i in 0..frames {
-        let l = d.block[i * 2]
-        let r = d.block[i * 2 + 1]
-        // Real-time Karaoke / Vocal isolation: keep low bass (< ~220 Hz) + stereo sides, attenuate center vocal band.
-        if cfg.karaoke {
-            let mid = (l + r) * 0.5
-            let side = (l - r) * 0.5
-            d.kar_lp_l += (mid - d.kar_lp_l) * 0.031
-            let kept = d.kar_lp_l
-            l = kept + side * 1.15
-            r = kept - side * 1.15
-        }
-        if cfg.mono {
-            let m = (l + r) * 0.5
-            l = m
-            r = m
-        }
-        // Lightweight dual-comb stereo reverb ("Slowed + Reverb").
-        if cfg.reverb && d.rev_l.len() == 2053 && d.rev_r.len() == 1687 {
-            let il = d.rev_at % 2053
-            let ir = d.rev_at % 1687
-            let dl = d.rev_l[il]
-            let dr = d.rev_r[ir]
-            d.rev_l[il] = std.f32.clamp(l + dr * 0.36, -1.5, 1.5)
-            d.rev_r[ir] = std.f32.clamp(r + dl * 0.36, -1.5, 1.5)
-            l = std.f32.clamp(l * 0.82 + dl * 0.26, -1.0, 1.0)
-            r = std.f32.clamp(r * 0.82 + dr * 0.26, -1.0, 1.0)
-            d.rev_at += 1
-        }
-        // Equal-power fade-in when crossfade is enabled.
-        if fade_total > 0 && d.fade_in < fade_total {
-            let t = d.fade_in.to_f32() / fade_total.to_f32()
-            let env = t * t * (3.0 - 2.0 * t)
-            l *= env
-            r *= env
-            d.fade_in += 1
-        }
-        d.block[i * 2] = l
-        d.block[i * 2 + 1] = r
+    d.fx.process(mut d.block)
+}
+
+/// The whole length in frames; 0 when it is not known.
+priv fn Reel.length(r: Reel) -> u64 {
+    if r.file is .Some(f) { return f.length() }
+    if r.song.is_empty() { 0 } else { r.song[0].track.ms * 441 / 10 }
+}
+
+/// Near the end of a song the next one begins already, if it is here, and the old one fades out under it. Answers what is
+/// read from now on.
+priv fn Deck.overlap(mut d: Deck, move old: Reel, told: std.sync.Channel<Told>) -> Reel needs { DeckWorld } {
+    let fade = d.dsp.crossfade_s.to_u64() * 44_100
+    let all = old.length()
+    // Not a song so short that it would be nothing but fades.
+    if fade == 0 || (d.tail is .Some(_)) || (d.follows is .Some(_)) || all < 2 * fade || old.at >= all || all - old.at > fade { return old }
+    let .Some((ticket, uri)) = d.next else { return old }
+    let song = d.unpark(uri)
+    if song.is_empty() && !uri.starts_with("file:") { return old }
+    let made = try { Option.Some(open_reel(ticket, uri, move song)?) } catch { e => {
+        let _ = told.try_send(.Failed { ticket, why: "$e", passing: false, refused: .No })
+        d.next = .None
+        .None
+    } }
+    if move made is .Some(r) {
+        d.fade_at = 0
+        d.fade_len = all - old.at
+        d.tail_block.clear()
+        let none = std.mem.replace(mut d.tail, .Some(move old))
+        if move none is .Some(x) { Reel.close(move x) }
+        d.tend_at = 0
+        d.follows = .Some((d.written, ticket))
+        d.next = .None
+        return r
     }
+    old
+}
+
+/// Lays the end of the old song under `block`, both as loud together as one alone.
+priv fn Deck.blend(mut d: Deck) needs { DeckWorld } {
+    if d.fade_len == 0 { return }
+    while d.tail_block.len() < d.block.len() {
+        let taken = std.mem.replace(mut d.tail, .None)
+        if move taken is .Some(r) {
+            let gain = r.gain(d.dsp.norm)
+            let got: Result<Got, Broken> = try r.read(mut d.tail_piece, mut d.piece)
+            if got is .Ok(.Some) {
+                for x in d.tail_piece { d.tail_block.push(x * gain) }
+                let none = std.mem.replace(mut d.tail, .Some(move r))
+                if move none is .Some(x) { Reel.close(move x) }
+            } else { Reel.close(move r) }
+        } else { break }
+    }
+    let n = d.block.len() / 2
+    for i in 0..n {
+        let t = std.f32.min((d.fade_at + i).to_f32() / d.fade_len.to_f32(), 1.0) * 1.5707964
+        let (up, down) = (t.sin(), t.cos())
+        for k in [i * 2, i * 2 + 1] {
+            let under = if k < d.tail_block.len() { d.tail_block[k] * down } else { 0.0 }
+            d.block[k] = std.f32.clamp(d.block[k] * up + under, -1.0, 1.0)
+        }
+    }
+    d.fade_at += n
+    if d.fade_at >= d.fade_len { d.drop_tail() } else { d.tail_block.drop_front(std.num.min(n * 2, d.tail_block.len())) }
 }
 
 /// Fills the speaker as far as it goes, over the end of one song into the next.
@@ -607,13 +650,15 @@ pub fn Deck.fill(mut d: Deck, ring: std.sync.Mutex<Ring>, errands: std.sync.Chan
         d.block.clear()
         d.sent = 0
         let taken = std.mem.replace(mut d.reel, .None)
-        if move taken is .Some(r) {
+        if move taken is .Some(was) {
+            let r = d.overlap(move was, told)
             d.gain = r.gain(d.dsp.norm)
             let got: Result<Got, Broken> = try r.read(mut d.block, mut d.piece)
             match got {
                 .Ok(.Some) => {
                     d.put_reel(move r)
                     if d.gain != 1.0 { for x in mut d.block { x *= d.gain } }
+                    d.blend()
                     d.apply_dsp()
                     d.eq.process(mut d.block.items.slice_mut(0, d.block.len()))
                 }
@@ -660,7 +705,6 @@ priv fn Deck.follow(mut d: Deck, move old: Reel, told: std.sync.Channel<Told>) -
             if move made is .Some(r) {
                 Reel.close(move old)
                 d.put_reel(move r)
-                d.fade_in = 0
                 d.tend_at = 0
                 d.follows = .Some((d.written, ticket))
                 d.next = .None
