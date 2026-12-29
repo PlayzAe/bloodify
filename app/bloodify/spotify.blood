@@ -52,6 +52,9 @@ struct Desk {
     tried: Vec<str> = []
     refusals: u64 = 0
     try_since: u64 = 0
+    /// Songs that wait in `pending` until Spotify may be asked for a key again, and when that is.
+    held_back: Set<str> = Set.new()
+    held_until: u64 = 0
 }
 
 /// What a playlist holds, as numbers made of its songs' addresses; `day` is when something was last added.
@@ -177,8 +180,8 @@ priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channe
         let m = std.Result.ok(inbox.try_recv())
         if move m is .Some(x) { d.pending.push(x) } else { break }
     }
-    while d.pending.any({ x => x is .Errand(_) }) {
-        if move d.pick() is .Some(x) {
+    while d.pending.any({ x => x is .Errand(_) }) && d.held_back.is_empty() {
+        if move d.pick(deck) is .Some(x) {
             match move x {
                 .Errand(e) => d.run(mut s, e, deck)
                 .Quit => return .Quit
@@ -223,7 +226,8 @@ priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channe
             for e in s.events() { d.changed(mut s, e, news) }
             if news.len() > 0 { wake() }
         }
-        let next = d.pick()
+        if now >= d.held_until { d.held_back = Set.new() }
+        let next = d.pick(deck)
         if move next is .Some(x) {
             if x is .Quit { return .Quit }
             if x is .Ask(.SignOut) { return .SignedOut }
@@ -251,7 +255,7 @@ priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channe
             wake()
             continue
         }
-        if d.cache_queue.len() > 0 && now >= d.cache_next_ns {
+        if d.cache_queue.len() > 0 && now >= d.cache_next_ns && d.held_back.is_empty() {
             d.cache_next_ns = now + 2_500_000_000
             d.cache_one(mut s, news)
             wake()
@@ -270,7 +274,8 @@ priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channe
                 continue
             }
         }
-        let m = inbox.recv_timeout(1_000_000_000)
+        let nap: u64 = if d.held_back.is_empty() || d.held_until <= now { 1_000_000_000 } else { std.num.min(d.held_until - now, 1_000_000_000) }
+        let m = inbox.recv_timeout(nap)
         if m is .Err(.Closed) { return .Quit }
         if move std.Result.ok(move m) is .Some(x) { d.pending.push(x) }
     }
@@ -316,9 +321,20 @@ priv fn Desk.try_keys(mut d: Desk, mut s: librespot.Session, news: std.sync.Chan
     } }
 }
 
-/// What to do next: songs for the player first, then changes and questions in their order. Of several searches only the last.
-priv fn Desk.pick(mut d: Desk) -> Option<ToLibrary> {
+/// What to do next: songs for the player first, then changes and questions in their order. Of several searches only the last,
+/// and of several songs only the last two: the one that is to play and the one after it. The others were skipped.
+fn Desk.pick(mut d: Desk, deck: std.sync.Channel<ToPlayer>) -> Option<ToLibrary> {
     if d.pending.is_empty() { return .None }
+    let songs: u64 = 0
+    for x in d.pending { if x is .Errand(.Open(_)) { songs += 1 } }
+    while songs > 2 {
+        let old = d.pending.find_index({ x => x is .Errand(.Open(_)) }) ?? break
+        if move (try d.pending.remove(old)).ok() is .Some(.Errand(.Open(uri))) {
+            let _ = d.held_back.remove(uri)
+            let _ = deck.try_send(.Dropped(uri))
+        }
+        songs -= 1
+    }
     let last_find: Option<u64> = .None
     for i in 0..d.pending.len() { if d.pending[i] is .Ask(.Find { .. }) { last_find = .Some(i) } }
     let i: u64 = 0
@@ -328,15 +344,34 @@ priv fn Desk.pick(mut d: Desk) -> Option<ToLibrary> {
             if last_find is .Some(k) { last_find = .Some(k - 1) }
         } else { i += 1 }
     }
-    let at = d.pending.find_index({ x => x is .Errand(_) || x is .Quit }) ?? 0
+    let first = d.pending.find_index({ x => (x is .Errand(_) || x is .Quit) && !d.holds(x) })
+    let at = if first is .Some(i) { i } else { d.pending.find_index({ x => !d.holds(x) }) ?? return .None }
     let x = (try d.pending.remove(at)).ok() ?? return .None
     .Some(x)
+}
+
+fn Desk.holds(d: Desk, x: ToLibrary) -> bool { if x is .Errand(.Open(u)) { d.held_back.contains(u) } else { false } }
+
+/// Puts a song back behind those that wait already, until a key may be asked for again.
+fn Desk.hold_back(mut d: Desk, uri: str, until: u64) {
+    let at: u64 = 0
+    for i in 0..d.pending.len() { if d.holds(d.pending[i]) { at = i + 1 } }
+    d.held_back.insert(uri.clone())
+    d.held_until = until
+    d.pending.insert(at, .Errand(.Open(uri.clone()))) ?? {}
 }
 
 priv fn Desk.run(mut d: Desk, mut s: librespot.Session, e: Errand, deck: std.sync.Channel<ToPlayer>) needs { librespot.World } {
     match e {
         .Open(uri) => {
+            s.be_brief(true)
+            defer s.be_brief(false)
             let out: ToPlayer = try { .Opened { uri: uri.clone(), song: s.song(librespot.Uri.parse(uri)?)? } } catch { x => {
+                let rest = s.key_rest()
+                if x is .Busy { .. } && rest > 0 {
+                    d.hold_back(uri, std.sys.Clock.now() + rest)
+                    return
+                }
                 if x is .KeyRefused && !s.gave_keys() && !s.key_rate_limited() && !d.tried.contains(uri) {
                     d.tried.push(uri.clone())
                     d.refusals += 1
@@ -364,6 +399,8 @@ priv fn Desk.run(mut d: Desk, mut s: librespot.Session, e: Errand, deck: std.syn
 priv fn Desk.cache_one(mut d: Desk, mut s: librespot.Session, news: std.sync.Channel<News>) needs { librespot.World } {
     let u = (try d.cache_queue.remove(0)).ok() ?? return
     let parsed = (try librespot.Uri.parse(u)).ok() ?? return
+    s.be_brief(true)
+    defer s.be_brief(false)
     let ok = try {
         let g = s.song(parsed)?
         for _ in 0u64..18 {
@@ -375,6 +412,12 @@ priv fn Desk.cache_one(mut d: Desk, mut s: librespot.Session, news: std.sync.Cha
         g.close()
         true
     } catch { e => {
+        let rest = s.key_rest()
+        if e is .Busy { .. } && rest > 0 {
+            d.cache_queue.insert(0, u) ?? {}
+            d.cache_next_ns = std.sys.Clock.now() + rest
+            return
+        }
         if e is .KeyRefused {
             d.cache_queue = []
             let _ = news.try_send(.Cached { done: d.cache_done, total: d.cache_total, note: "Pre-caching needs direct Spotify keys (unavailable while using Soloist)" })

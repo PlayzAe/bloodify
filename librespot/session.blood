@@ -107,6 +107,8 @@ pub linear struct Session {
     priv key_code: (u8, u8)
     /// RAM-only session key cache (never written to disk, cleared on close) to avoid AudioKey bursts.
     priv key_cache: Map<str, [u8; 16]>
+    /// Whether `key` gives a long rest back as `Busy` instead of waiting it out.
+    priv brief: bool
     priv mail_seq: u64
     priv mail: Option<Mail>
 }
@@ -241,7 +243,7 @@ priv fn session_new(move config: Config, move credential: Credential, move devic
         told_plan: false, alive: .AwaitPing, due: 0, retry_at: 0, failures: 0, points: [], servers: [],
         client_token: .None, access_token: .None,
         app, app_token: .None, app_calm: 0, client_calm: 0, graph_calm: 0, lost_queries: [], opened: [], mosaics: Map.new(), live: Live {},
-        key_seq: 0, key_answer: .None, key_sent: 0, key_wait_until: 0, key_refusals: 0, key_given: false, key_code: (0, 0), key_cache: Map.new(), mail_seq: 0, mail: .None,
+        key_seq: 0, key_answer: .None, key_sent: 0, key_wait_until: 0, key_refusals: 0, key_given: false, key_code: (0, 0), key_cache: Map.new(), brief: false, mail_seq: 0, mail: .None,
         began, plan_until: 0, first: .None, asked: .None, hurry: false, client_early: 0, login_early: 0, recalled: false, servers_day: 0, look: 0,
     }
 }
@@ -619,6 +621,15 @@ pub fn Session.gave_keys(s: Session) -> bool { s.key_given }
 /// True when the last key refusal was `(0, 2)` (temporary burst rate-limit) rather than `(0, 1)` (account closed).
 pub fn Session.key_rate_limited(s: Session) -> bool { s.key_code == (0, 2) }
 
+/// With `on` a song whose key must wait for more than a second fails with `Busy`, so that another can be asked for meanwhile.
+pub fn Session.be_brief(mut s: Session, on: bool) { s.brief = on }
+/// How long no key may be asked for, in ns.
+pub fn Session.key_rest(s: Session) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let until = if s.key_refusals > 3 { std.num.min(s.key_wait_until, s.key_sent + 2 * SECOND) } else { s.key_wait_until }
+    if until > now { until - now } else { 0 }
+}
+
 /// The key that opens `file` of `song`. One request at a time, 0.2 seconds apart. After a refusal it asks again: where keys
 /// were given before after 3, 5 and 10 seconds, as Spotifast found to work; where none ever was after 1 and 3. Then it gives
 /// up with `KeyRefused`, and from then on asks once for each song until one is given.
@@ -639,6 +650,7 @@ pub fn Session.key(mut s: Session, song: Id, file: [u8; 20]) -> [u8; 16] needs {
         let refused = s.key_refusals > 3
         if refused { from = std.num.min(from, std.num.max(now, s.key_sent + 2 * SECOND)) }
         if from > now && !ahead {
+            if s.brief && from - now > SECOND { fail .Busy { seconds: (from - now) / SECOND + 1 } }
             if from - now > SECOND { Journal.note("waiting ${(from - now) / SECOND} s before asking for a key again") }
             rest(mut s, from)
         }
