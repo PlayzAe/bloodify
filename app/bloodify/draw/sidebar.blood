@@ -63,7 +63,7 @@ fn draw_side_head(mut v: ui.View<Msg>, s: State) {
 
 fn shape_sign(x: Shape) -> str { match x { .Compact => "line.3.horizontal", .List => "list.bullet", .Small => "square.grid.3x3", .Large => "square.grid.2x2" } }
 
-fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State) {
+fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State, off: f32) {
     let w = s.side_w()
     let small = w == SIDE_SMALL
     let here = s.place.key()
@@ -79,21 +79,44 @@ fn draw_sidebar(mut v: ui.View<Msg>, look: Look, s: State) {
         let c = s.side_cells()
         let n = (s.shelf.len() + c.n - 1) / c.n
         let view = s.h - BAR_H - s.side_top()
-        let first = std.num.min((s.side_scroll / c.h).to_u64(), n)
+        let first = std.num.min((off / c.h).to_u64(), n)
         let end = std.num.min(first + (view / c.h).to_u64() + 2, n)
         let goal = if s.drag is .Some(d) && d.live { s.target(d) } else { Target.Nowhere }
-        let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * c.h - s.side_scroll, sticky: .None, count: n }
-        v.list("lists", ui.Box { h: .Fill, pad: ui.Insets.xy(if c.n == 1 { 0.0 } else { 10.0 }, 0.0) }, at) { v =>
-            for r in first..end {
-                v.row_ix(r, ui.Box { h: px(c.h) }) { v =>
-                    for k in r * c.n..std.num.min((r + 1) * c.n, s.shelf.len()) { draw_thing(mut v, look, s, k, c, small, here, goal) }
+        let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * c.h - off, sticky: .None, count: n }
+        v.stack("body", ui.Box { h: .Fill }) { v =>
+            v.list("lists", ui.Box { h: .Fill, pad: ui.Insets.xy(if c.n == 1 { 0.0 } else { 10.0 }, 0.0) }, at) { v =>
+                for r in first..end {
+                    v.row_ix(r, ui.Box { h: px(c.h) }) { v =>
+                        for k in r * c.n..std.num.min((r + 1) * c.n, s.shelf.len()) { draw_thing(mut v, look, s, k, c, small, here, goal) }
+                    }
                 }
             }
-        }
-        if s.shelf.is_empty() && s.browse.flat() && !small {
-            v.col("none", ui.Box { h: px(120.0), align: .Center, justify: .Center }) { v => v.text("t", "Nothing like that here", v.style(type_of(14.0, REGULAR, FAINT))) }
+            if s.shelf.is_empty() && s.browse.flat() && !small {
+                v.col("none", ui.Box { h: px(120.0), align: .Center, justify: .Center }) { v => v.text("t", "Nothing like that here", v.style(type_of(14.0, REGULAR, FAINT))) }
+            }
+            draw_side_scrollbar(mut v, s.rolling, off, s.side_most() + view, view)
         }
         v.on_input { move e => list_input(e, s, .SideScroll(wheel_of(e))) }
+    }
+}
+
+/// Interactive draggable scrollbar on the right edge of the library sidebar.
+priv fn draw_side_scrollbar(mut v: ui.View<Msg>, rolling: bool, off: f32, all: f32, h: f32) {
+    if all <= h * 1.05 { return }
+    let hot = v.hover_within(v.scope_id().child("sbar"))
+    if !(rolling || hot || v.hover_within(v.scope_id())) { return }
+    let room = std.f32.max(h - 8.0, 40.0)
+    let size = std.f32.max(h / all * room, 36.0)
+    let y = off / (all - h) * std.f32.max(room - size, 0.0)
+    let bw: f32 = if hot { 8.0 } else { 5.0 }
+    v.row("sbar", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 4.0, right: 2.0, bottom: 4.0 } }) { v =>
+        v.stack("track", ui.Box { w: px(12.0), h: .Fill }) { v =>
+            v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(.SideScrollTo(e.ratio_y())) } }
+            v.col("thumb", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: y, right: 1.0, bottom: 0.0 } }) { v =>
+                v.decorative()
+                v.rect("b", ui.Box { w: px(bw), h: px(size), style: v.style(ui.Style { corners: .Capsule, bg: .Some(white(if hot { 0.48 } else { 0.24 })) }) })
+            }
+        }
     }
 }
 

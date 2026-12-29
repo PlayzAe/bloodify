@@ -1,10 +1,10 @@
 /// The panel on the right: the queue, or the words of the song.
 namespace bloodify
 
-fn draw_right(mut v: ui.View<Msg>, look: Look, s: State) {
+fn draw_right(mut v: ui.View<Msg>, look: Look, s: State, off: f32) {
     if s.right_w() == 0.0 { return }
     v.col("right", ui.Box { w: px(s.right_w()), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x0e0a0b)), clip_children: true }) }) { v => match s.right {
-        .Queue => draw_queue(mut v, look, s)
+        .Queue => draw_queue(mut v, look, s, off)
         .Lyrics => draw_words(mut v, look, s, s.right_w(), s.main_h(), 23.0)
         .Now => draw_now(mut v, look, s, s.right_w() - 40.0)
         .None => {}
@@ -82,9 +82,8 @@ fn draw_glimpse(mut v: ui.View<Msg>, look: Look, s: State, vs: Vec<Verse>, song:
     }
 }
 
-fn draw_queue(mut v: ui.View<Msg>, look: Look, s: State) {
+fn draw_queue(mut v: ui.View<Msg>, look: Look, s: State, off: f32) {
     let h = s.main_h()
-    let off = std.f32.min(s.right_scroll, s.line_most())
     let goal = if s.drag is .Some(d) && d.live { s.target(d) } else { Target.Nowhere }
     let mine = s.queue.mine.len()
     v.stack("queue", ui.Box { h: .Fill }) { v =>

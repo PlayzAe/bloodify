@@ -23,10 +23,9 @@ fn State.light_before(s: State, look: Look) -> ui.Color {
     if look.covers.tint(url) is .Some(t) { if look.fade < 1.0 && (s.place is .List(_)) { mix(ink(0x4a0d18), ink(t), look.fade) } else { ink(t) } } else { ink(0x4a0d18) }
 }
 
-fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
+fn draw_main(mut v: ui.View<Msg>, look: Look, s: State, off: f32) {
     let w = s.main_w()
     let h = s.main_h()
-    let off = std.f32.min(s.off(), s.most())
     let page = s.page()
     let light = s.light(look)
     v.stack("main", ui.Box { w: px(w), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BACK)), clip_children: true }) }) { v =>
@@ -117,15 +116,23 @@ fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
     }
 }
 
-/// Where in a long page this is; it shows while the pointer is over the page, or it rolls.
+/// Interactive draggable scrollbar on the right edge of the main page.
 fn draw_scrollbar(mut v: ui.View<Msg>, rolling: bool, off: f32, all: f32, h: f32, top: f32) {
-    if all <= h * 1.05 || !(rolling || v.hover_within(v.scope_id())) { return }
-    let room = h - top
-    let size = std.f32.max(h / all * room, 36.0)
-    let y = top + off / (all - h) * (room - size - 8.0) + 4.0
-    v.row("bar", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: y, right: 3.0, bottom: 0.0 } }) { v =>
-        v.decorative()
-        v.rect("b", ui.Box { w: px(5.0), h: px(size), style: v.style(ui.Style { corners: .Capsule, bg: .Some(white(0.22)) }) })
+    if all <= h * 1.05 { return }
+    let hot = v.hover_within(v.scope_id().child("bar"))
+    if !(rolling || hot || v.hover_within(v.scope_id())) { return }
+    let room = std.f32.max(h - top - 8.0, 40.0)
+    let size = std.f32.max(h / all * room, 40.0)
+    let y = off / (all - h) * std.f32.max(room - size, 0.0)
+    let bw: f32 = if hot { 9.0 } else { 5.0 }
+    v.row("bar", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: top + 4.0, right: 2.0, bottom: 4.0 } }) { v =>
+        v.stack("track", ui.Box { w: px(14.0), h: .Fill }) { v =>
+            v.on_drag { e => if e.kind is .Cancel { .None } else { .Some(.ScrollTo(e.ratio_y())) } }
+            v.col("thumb", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: y, right: 1.0, bottom: 0.0 } }) { v =>
+                v.decorative()
+                v.rect("b", ui.Box { w: px(bw), h: px(size), style: v.style(ui.Style { corners: .Capsule, bg: .Some(white(if hot { 0.48 } else { 0.24 })) }) })
+            }
+        }
     }
 }
 

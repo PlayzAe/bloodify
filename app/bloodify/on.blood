@@ -54,10 +54,12 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.scroll_to(s.off() + dy)
         }
         .RollEnd(k) => if k == s.rolled { s.rolling = false } else { cmds.after(std.time.millis(140), .RollEnd(s.rolled)) }
+        .ScrollTo(ratio) => s.scroll_to(std.f32.clamp(ratio, 0.0, 1.0) * s.most())
         .SideScroll(dy) => {
             s.roll_on(mut cmds)
             s.side_scroll = std.f32.clamp(s.side_scroll + dy, 0.0, s.side_most())
         }
+        .SideScrollTo(ratio) => s.side_scroll = std.f32.clamp(ratio, 0.0, 1.0) * s.side_most()
         .RightScroll(dy) => s.right_scroll = std.f32.clamp(s.right_scroll + dy, 0.0, s.line_most())
         .Press { on, x, y, clicks, mods } => s.press(on, x, y, clicks, mods)
         .RowOver(r) => s.lit = r

@@ -55,7 +55,9 @@ pub enum Msg {
     Back
     Ahead
     Scroll(f32)
+    ScrollTo(f32)
     SideScroll(f32)
+    SideScrollTo(f32)
     RightScroll(f32)
     RollEnd(u64)
     Press { on: Spot, x: f32, y: f32, clicks: u32, mods: ui.Mods }
