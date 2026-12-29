@@ -4,13 +4,13 @@ namespace bloodify
 
 @derive(Eq)
 pub enum Place {
-    Home, Search, List(str), Settings, Equalizer
+    Home, Search, List(str), Settings, Equalizer, Lyrics
     /// All of one shelf of a list's page: an artist's albums, say.
     Shelf { of: str, name: str }
 }
 
 pub fn Place.key(p: Place) -> str {
-    match p { .Home => "home", .Search => "search", .Settings => "settings", .Equalizer => "equalizer", .List(u) => u.clone(), .Shelf { of, name } => "shelf|$of|$name" }
+    match p { .Home => "home", .Search => "search", .Settings => "settings", .Equalizer => "equalizer", .Lyrics => "lyrics", .List(u) => u.clone(), .Shelf { of, name } => "shelf|$of|$name" }
 }
 
 @derive(Copy, Eq)
@@ -182,11 +182,41 @@ pub enum Msg {
     Fullscreen
     Drag(bool)
     Tick
+    Autoplay
+    PrivateSession
+    ManualOffline
+    ExclusiveMode
+    DspMono
+    DspKaraoke
+    DspNorm
+    DspCrossfade
+    DspSpeed
+    DspSlowedReverb
+    DspNightcore
+    SleepTimer
+    LoopA
+    LoopB
+    LoopClear
+    BloodDj
+    CopyLinkAt
+    ClearQueue
+    ShowStats
+    CompactList
+    OpenLink(str)
+    FollowUri(str)
+    DismissMenus
+    ScrollTo(f32)
+    SideScrollTo(f32)
+    PlayDebounced(u64)
+    HomeTab(u8)
+    ArtistAbout(str)
+    CacheList(str)
+    Miniplayer
 }
 
 /// What a menu does with the things it was opened on.
 @derive(Copy, Eq)
-pub enum Act { Play, PlayNext, InLine, Like, AddTo, Pin, OpenFolder, ArtistNo(u64), Remove, Album, Artist, Radio, CopyLink, Rename, DeleteList, Follow, PlayMixed, Unline, Reveal, Credits }
+pub enum Act { Play, PlayNext, InLine, Like, AddTo, Pin, OpenFolder, ArtistNo(u64), Remove, Album, Artist, Radio, CopyLink, Rename, DeleteList, Follow, PlayMixed, Unline, Reveal, Credits, BlockArtist, ToggleMix }
 
 pub struct Choice { pub label: str, pub symbol: str = "", pub act: Act, pub keys: str = "", pub line: bool = false, pub grave: bool = false, pub more: bool = false }
 
@@ -230,6 +260,8 @@ pub enum Dialog {
     Keys
     /// Who made a song; what is known of it is in `credits`.
     Credits
+    /// Full artist About modal (rank, followers, listeners, top cities, bio, social links).
+    ArtistAbout(str)
 }
 
 /// The credits of the song `uri`; no lines and no `trouble` while they are on their way.
@@ -527,6 +559,31 @@ pub struct State {
     pub side_asked_ms: i64 = 0
     /// Songs in a row that would not play.
     pub refused: u64 = 0
+    /// Playback, DSP, DJ, and local analytics preferences.
+    pub autoplay: bool = true
+    pub private_session: bool = false
+    pub force_offline: bool = false
+    pub exclusive: bool = false
+    pub dsp: AudioDsp = AudioDsp {}
+    pub sleep_until_ms: i64 = 0
+    pub sleep_end_track: bool = false
+    pub loop_a_ms: Option<u64> = .None
+    pub loop_b_ms: Option<u64> = .None
+    pub dj_on: bool = false
+    pub dj_radio: str = ""
+    pub dj_count: u64 = 0
+    pub dj_artist_idx: u64 = 0
+    pub skip_seq: u64 = 0
+    pub home_tab: u8 = 0
+    pub artist_asked: str = ""
+    pub credits_asked: str = ""
+    pub smart_radio: str = ""
+    pub autoplay_radio: str = ""
+    pub compact_list: bool = false
+    pub blocked_artists: Set<str> = Set.new()
+    pub stats_plays: u64 = 0
+    pub stats_sec: u64 = 0
+    pub stats_artists: Map<str, u64> = Map.new()
 }
 
 /// A change that can be taken back: what does so here, and its ticket for the library's thread.
@@ -558,6 +615,10 @@ pub enum Ask {
     TryKeys
     /// How much the kept songs take, after clearing them or not.
     Kept { clear: bool }
+    /// Pre-cache these Spotify track URIs into the encrypted local disk cache.
+    CacheList(Vec<str>)
+    /// Automatic fallback audio lookup (iTunes / Deezer) when Spotify refuses a song key.
+    Fallback { ticket: u64, title: str, artist: str }
     /// In which of the person's playlists these songs are.
     Where { ticket: u64, songs: Vec<str> }
 }
@@ -588,6 +649,11 @@ pub enum News {
     Dressed(Vec<(str, str, str)>)
     /// Bytes of songs on the disk.
     Kept(u64)
+    /// Progress of background list pre-caching into disk cache.
+    Cached { done: u64, total: u64, note: str }
+    /// Automatic fallback audio stream ready on disk (or failed).
+    FallbackReady { ticket: u64, path: str, source: str }
+    FallbackFailed { ticket: u64, why: str }
     /// Playlists that were looked at: which of the songs each has, and when something was last added to it.
     Where { ticket: u64, lists: Vec<(str, Vec<u64>, i64)>, done: bool }
     Looks(Vec<LookInfo>)
@@ -616,6 +682,20 @@ pub enum Told {
     Primed
 }
 
+/// Real-time audio DSP parameters sent to the player thread.
+@derive(Copy, Eq)
+pub struct AudioDsp {
+    pub mono: bool = false
+    pub karaoke: bool = false
+    /// 0 = Off, 1 = Normal, 2 = Quiet (-5 dB), 3 = Loud (+3 dB)
+    pub norm: u8 = 1
+    pub reverb: bool = false
+    /// Crossfade fade-in duration in seconds (0, 3, 6, 9, 12).
+    pub crossfade_s: u8 = 0
+    /// Speed preset: 0=0.75x, 1=0.85x, 2=1.0x, 3=1.15x, 4=1.25x, 5=1.5x, 6=2.0x
+    pub speed: u8 = 2
+}
+
 /// For the player. A `ticket` names one playing of a song; answers carry it.
 pub enum Order {
     Play { ticket: u64, uri: str, from_ms: u64, paused: bool }
@@ -627,6 +707,7 @@ pub enum Order {
     Seek(u64)
     Volume(f32)
     Eq(sound.Curve)
+    Dsp(AudioDsp)
     Stop
 }
 
@@ -634,4 +715,4 @@ pub enum Order {
 @derive(Eq)
 pub enum Wish { Fullscreen, Copy(str), Folder, DragWindow, ZoomWindow, Reveal(str), Say(str), Browse(str), Details,
     /// The clipboard is looked at once, for a key.
-    PasteKey, WatchKey }
+    PasteKey, WatchKey, Private(bool), Speak(str), Exclusive(bool), Miniplayer }

@@ -3,6 +3,31 @@ namespace bloodify
 
 /// A pointer that moves less than this presses, one that moves more drags.
 const DRAG_FROM: f32 = 5.0
+/// Spotify's built-in AI DJ playlist URI prefix (covers regional DJ playlist IDs like ...48dyMU and ...48dyYq).
+pub const DJ_URI: str = "spotify:playlist:37i9dQZF1EYkqdzj48dyMU"
+
+pub fn is_dj_list(s: State, uri: str) -> bool {
+    if uri.starts_with("spotify:playlist:37i9dQZF1EYkqdzj48dy") { return true }
+    if s.lib.list(uri) is .Some(l) && (sort_of(uri) is .Playlist) && l.name == "DJ" && l.total == 0 { return true }
+    false
+}
+
+/// Cleans parenthetical tags and speed suffixes from a song title so the DJ voice pronounces it cleanly.
+priv fn clean_dj_text(raw: str) -> str {
+    let s = raw.clone()
+    if (try s.find(" (")).ok() is .Some(i) && i > 0 { s = s[0..i].clone() }
+    if (try s.find(" [")).ok() is .Some(i) && i > 0 { s = s[0..i].clone() }
+    if (try s.find(" - ")).ok() is .Some(i) && i > 0 { s = s[0..i].clone() }
+    s.trim()
+}
+
+pub fn State.song_blocked(s: State, id: u32) -> bool {
+    let song = s.lib.songs.get(id)
+    if !song.blocked.is_empty() { return true }
+    if !song.by.is_empty() && s.blocked_artists.contains(song.by) { return true }
+    for u in song.by_uris { if s.blocked_artists.contains(u) { return true } }
+    false
+}
 
 pub fn on(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
     s.happen(move m, mut cmds)
@@ -37,7 +62,20 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         return
     }
     match move m {
-        .Nothing | .Tick => {}
+        .Nothing => {}
+        .Tick => {
+            if s.play.on {
+                if s.sleep_until_ms > 0 && s.today_ms >= s.sleep_until_ms {
+                    s.sleep_until_ms = 0
+                    s.play.on = false
+                    s.orders.push(.Pause)
+                    s.say("Sleep timer paused playback", .Plain, mut cmds)
+                }
+                if s.loop_a_ms is .Some(a) && s.loop_b_ms is .Some(b) && b > a && s.play.at_ms >= b {
+                    s.seek(a)
+                }
+            }
+        }
         .Go(p) => if p is .Search { s.ask(mut cmds) } else { s.go(p) }
         .Back => {
             let p = (try s.back.pop()).ok() ?? return
@@ -198,16 +236,38 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.tell_volume()
         }
         .Shuffle => {
-            s.queue.set_shuffle(!s.queue.shuffle)
+            if s.dj_on { return }
+            if !s.queue.shuffle {
+                s.queue.set_shuffle(true)
+                s.say("Shuffle on", .Plain, mut cmds)
+            } else if !s.queue.smart && !s.offline && !s.force_offline && (s.who is .In { .. }) {
+                s.queue.smart = true
+                if s.song_now() is .Some(n) && !n.is_local() {
+                    let uri = "bloodify:radio:${n.uri}"
+                    s.smart_radio = uri.clone()
+                    s.asks.push(.List(uri))
+                }
+                s.say("Smart Shuffle on", .Plain, mut cmds)
+            } else {
+                s.queue.drop_smart()
+                s.queue.set_shuffle(false)
+                s.say("Shuffle off", .Plain, mut cmds)
+            }
             s.prepare()
         }
         .Repeat => {
+            if s.dj_on { return }
             s.queue.repeat = match s.queue.repeat { .Off => .All, .All => .One, .One => .Off }
             s.prepare()
         }
         .Like(n) => s.like([n], mut cmds)
         .LikeNow => if s.play.song is .Some(n) { s.like([n], mut cmds) }
         .Show(r) => {
+            if r is .Lyrics && (s.place is .Lyrics) {
+                let p = (try s.back.pop()).ok() ?? Place.Home
+                s.show(p)
+                return
+            }
             // The queue and the lyrics stand in the song's panel's place, and give it back.
             if r is .Now { s.panel = !(s.right is .Now) }
             s.right = if s.right != r { r } else if s.panel && !(r is .Now) { .Now } else { .None }
@@ -374,8 +434,11 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .NewListOf(which) => s.ask_name(which, mut cmds)
         .AddSongs { list, songs: which } => s.add_to(list, which, mut cmds)
         .PlaySong(n) => {
+            let rapid = s.play.loading
+            s.dj_on = false
+            s.dj_radio = ""
             s.queue.start("", "", [n], .Some(0))
-            if s.queue.now is .Some(e) { s.start(e, mut cmds) }
+            if s.queue.now is .Some(e) { s.queue_play(e, rapid, mut cmds) }
         }
         .SearchFor(t) => {
             s.query = t
@@ -448,6 +511,208 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Fullscreen => s.wishes.push(.Fullscreen)
         .Drag(twice) => s.wishes.push(if twice { .ZoomWindow } else { .DragWindow })
+        .Autoplay => {
+            s.autoplay = !s.autoplay
+            s.say(if s.autoplay { "Autoplay on" } else { "Autoplay off" }, .Plain, mut cmds)
+        }
+        .PrivateSession => {
+            s.private_session = !s.private_session
+            s.wishes.push(.Private(s.private_session))
+            s.say(if s.private_session { "Private Session on (Discord/OBS/Stats paused)" } else { "Private Session off" }, .Plain, mut cmds)
+        }
+        .ManualOffline => {
+            s.force_offline = !s.force_offline
+            s.offline = s.force_offline
+            if s.force_offline { s.go(.List(LOCAL)) }
+            s.say(if s.force_offline { "Offline mode on: playing local library" } else { "Offline mode off" }, .Plain, mut cmds)
+        }
+        .ExclusiveMode => {
+            s.exclusive = !s.exclusive
+            s.wishes.push(.Exclusive(s.exclusive))
+            s.say(if s.exclusive { "WASAPI Exclusive Mode on (bit-perfect)" } else { "WASAPI Shared Mode" }, .Plain, mut cmds)
+        }
+        .DspMono => {
+            s.dsp.mono = !s.dsp.mono
+            s.tell_dsp()
+            s.say(if s.dsp.mono { "Mono audio on" } else { "Stereo audio" }, .Plain, mut cmds)
+        }
+        .DspKaraoke => {
+            s.dsp.karaoke = !s.dsp.karaoke
+            s.tell_dsp()
+            s.say(if s.dsp.karaoke { "Karaoke vocal isolation on" } else { "Karaoke off" }, .Plain, mut cmds)
+        }
+        .DspNorm => {
+            s.dsp.norm = (s.dsp.norm + 1) % 4
+            s.tell_dsp()
+            let label = match s.dsp.norm { 0 => "Normalization: Off", 2 => "Normalization: Quiet", 3 => "Normalization: Loud", _ => "Normalization: Normal" }
+            s.say(label, .Plain, mut cmds)
+        }
+        .DspCrossfade => {
+            s.dsp.crossfade_s = match s.dsp.crossfade_s { 0 => 3, 3 => 6, 6 => 9, 9 => 12, _ => 0 }
+            s.tell_dsp()
+            s.say(if s.dsp.crossfade_s == 0 { "Crossfade off" } else { "Crossfade: ${s.dsp.crossfade_s}s" }, .Plain, mut cmds)
+        }
+        .DspSpeed => {
+            s.dsp.speed = (s.dsp.speed + 1) % 7
+            s.tell_dsp()
+            s.say("Playback speed: ${speed_label(s.dsp.speed)}", .Plain, mut cmds)
+        }
+        .DspSlowedReverb => {
+            let on = !(s.dsp.speed == 1 && s.dsp.reverb)
+            s.dsp.speed = if on { 1 } else { 2 }
+            s.dsp.reverb = on
+            s.tell_dsp()
+            s.say(if on { "Slowed + Reverb on (0.85x)" } else { "Slowed + Reverb off" }, .Plain, mut cmds)
+        }
+        .DspNightcore => {
+            let on = s.dsp.speed != 3
+            s.dsp.speed = if on { 3 } else { 2 }
+            s.dsp.reverb = false
+            s.tell_dsp()
+            s.say(if on { "Nightcore mode on (1.15x)" } else { "Nightcore mode off" }, .Plain, mut cmds)
+        }
+        .SleepTimer => {
+            if s.sleep_until_ms == 0 && !s.sleep_end_track {
+                s.sleep_until_ms = s.today_ms + 15 * 60_000
+                s.say("Sleep timer: 15 minutes", .Plain, mut cmds)
+            } else if !s.sleep_end_track && s.sleep_until_ms <= s.today_ms + 20 * 60_000 {
+                s.sleep_until_ms = s.today_ms + 30 * 60_000
+                s.say("Sleep timer: 30 minutes", .Plain, mut cmds)
+            } else if !s.sleep_end_track && s.sleep_until_ms <= s.today_ms + 45 * 60_000 {
+                s.sleep_until_ms = s.today_ms + 60 * 60_000
+                s.say("Sleep timer: 60 minutes", .Plain, mut cmds)
+            } else if !s.sleep_end_track {
+                s.sleep_until_ms = 0
+                s.sleep_end_track = true
+                s.say("Sleep timer: end of this song", .Plain, mut cmds)
+            } else {
+                s.sleep_until_ms = 0
+                s.sleep_end_track = false
+                s.say("Sleep timer off", .Plain, mut cmds)
+            }
+        }
+        .LoopA => {
+            s.loop_a_ms = .Some(s.play.at_ms)
+            if s.loop_b_ms is .Some(b) && b <= s.play.at_ms { s.loop_b_ms = .None }
+            s.say("A-B Loop start set at ${clock(s.play.at_ms)}", .Plain, mut cmds)
+        }
+        .LoopB => {
+            if s.loop_a_ms is .Some(a) && s.play.at_ms > a {
+                s.loop_b_ms = .Some(s.play.at_ms)
+                s.seek(a)
+                s.say("A-B Loop active: ${clock(a)} to ${clock(s.play.at_ms)}", .Plain, mut cmds)
+            } else {
+                s.say("Set Loop A earlier in the song first", .Plain, mut cmds)
+            }
+        }
+        .LoopClear => {
+            s.loop_a_ms = .None
+            s.loop_b_ms = .None
+            s.say("A-B Loop cleared", .Plain, mut cmds)
+        }
+        .BloodDj => s.start_dj(mut cmds)
+        .CopyLinkAt => if s.song_now() is .Some(n) {
+            let sec = s.play.at_ms / 1000
+            let link = "${link_of(n.uri)}?t=$sec"
+            s.wishes.push(.Copy(link))
+            s.say("Copied link at ${clock(s.play.at_ms)}", .Plain, mut cmds)
+        }
+        .ClearQueue => {
+            s.queue.clear()
+            s.prepare()
+            s.say("Cleared your queue", .Plain, mut cmds)
+        }
+        .ShowStats => {
+            let mins = s.stats_sec / 60
+            let top_name = ""
+            let top_n: u64 = 0
+            for k in s.stats_artists.keys_view() {
+                let c = s.stats_artists.get_cloned(k) ?? 0
+                if c > top_n {
+                    top_n = c
+                    top_name = k.clone()
+                }
+            }
+            let msg = if s.stats_plays == 0 {
+                "No plays logged yet"
+            } else if !top_name.is_empty() {
+                "Stats: ${s.stats_plays} plays, ${mins} min listened — Top artist: $top_name ($top_n)"
+            } else {
+                "Stats: ${s.stats_plays} plays, ${mins} min listened"
+            }
+            s.say(msg, .Plain, mut cmds)
+        }
+        .CompactList => {
+            s.compact_list = !s.compact_list
+            s.say(if s.compact_list { "Compact list view" } else { "List view" }, .Plain, mut cmds)
+        }
+        .OpenLink(url) => {
+            if url.starts_with("https://") && url.len() <= 512 && !url.contains(" ") && !url.contains("\n") && !url.contains("\r") {
+                s.wishes.push(.Browse(url))
+            }
+        }
+        .FollowUri(uri) => {
+            if uri.is_empty() { return }
+            if s.lib.side.any({ x => x.uri == uri }) {
+                s.change(.Leave { list: uri.clone() }, "Removed from your library", mut cmds)
+            } else {
+                let x = Side { uri: uri.clone(), name: s.name_of(uri) }
+                if s.lib.list(uri) is .Some(l) {
+                    x.cover = l.cover.clone()
+                    x.made = l.made
+                    x.by = l.by.clone()
+                }
+                s.change(.Enter { side: x, at: 0 }, "Added to your library", mut cmds)
+            }
+        }
+        .DismissMenus => {
+            s.side_menu = false
+            s.menu = .None
+            s.adder = .None
+            s.drag = .None
+        }
+        .ScrollTo(ratio) => {
+            s.scroll_to(std.f32.clamp(ratio, 0.0, 1.0) * s.most())
+        }
+        .SideScrollTo(ratio) => {
+            s.side_scroll = std.f32.clamp(ratio, 0.0, 1.0) * s.side_most()
+        }
+        .PlayDebounced(seq) => {
+            if seq == s.skip_seq && s.queue.now is .Some(e) {
+                s.start(e, mut cmds)
+            }
+        }
+        .HomeTab(tab) => {
+            s.home_tab = if tab > 2 { 0 } else { tab }
+            s.scroll.insert("home", 0.0)
+        }
+        .ArtistAbout(uri) => {
+            if uri.is_empty() { return }
+            s.close_all()
+            if s.lib.list(uri) is .None { s.asks.push(.List(uri.clone())) }
+            s.dialog = .Some(.ArtistAbout(uri))
+        }
+        .CacheList(uri) => {
+            if s.offline || s.force_offline || !(s.who is .In { .. }) {
+                s.say("Sign in and go online to pre-cache Spotify songs", .Grave, mut cmds)
+                return
+            }
+            let uris: Vec<str> = []
+            if s.lib.list(uri) is .Some(l) {
+                for r in l.rows {
+                    let song = s.lib.songs.get(r.song)
+                    if !song.is_local() && song.blocked.is_empty() && uris.len() < 10 { uris.push(song.uri.clone()) }
+                }
+            }
+            if uris.is_empty() {
+                s.say("No Spotify songs in this list to cache", .Plain, mut cmds)
+                return
+            }
+            let n = uris.len()
+            s.asks.push(.CacheList(uris))
+            s.say("Pre-caching $n songs (paced safely for Spotify)…", .Plain, mut cmds)
+        }
+        .Miniplayer => s.wishes.push(.Miniplayer)
     }
 }
 
@@ -504,6 +769,10 @@ priv fn State.show(mut s: State, move p: Place) {
     }
     s.place = p
     s.popular_all = false
+    if s.place is .Lyrics {
+        if s.right is .Lyrics { s.right = if s.panel { .Now } else { .None } }
+        s.want_words()
+    }
     s.liked_fresh()
     s.sift()
 }
@@ -612,7 +881,7 @@ priv fn State.find(mut s: State) {
 // Playing
 
 /// Puts an entry of the queue into the player.
-priv fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
+fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
     let song = s.lib.songs.get(e.song)
     if !song.blocked.is_empty() {
         let why = "${song.name}: ${song.blocked}"
@@ -620,6 +889,7 @@ priv fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
         return
     }
     let uri = song.uri.clone()
+    s.skip_seq += 1
     s.ticket += 1
     s.playing = s.ticket
     s.ready = .None
@@ -627,21 +897,166 @@ priv fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
     s.play = Play { song: .Some(e.song), on: true, loading: true }
     s.halt = .None
     s.orders.push(.Play { ticket: s.playing, uri, from_ms: 0, paused: false })
+    s.loop_a_ms = .None
+    s.loop_b_ms = .None
+    s.record_play(e.song)
     s.want_words()
     s.prepare()
 }
 
-/// Goes on to the next song that can be played.
+/// Starts `e` immediately when idle, or debounces 350ms when rapid-clicking / spamming DJ so Spotify's AP never sees a key burst.
+fn State.queue_play(mut s: State, e: Entry, rapid: bool, mut cmds: ui.Cmds<Msg>) {
+    if rapid {
+        s.skip_seq += 1
+        s.play = Play { song: .Some(e.song), on: true, loading: true }
+        s.halt = .None
+        s.loop_a_ms = .None
+        s.loop_b_ms = .None
+        s.want_words()
+        cmds.after(std.time.millis(350), .PlayDebounced(s.skip_seq))
+    } else {
+        s.start(e, mut cmds)
+    }
+}
+
+/// Announces BloodDJ vibe shifts every 4 songs and pulls a fresh artist radio seed online.
+pub fn State.dj_vibe_check(mut s: State, song_id: u32, mut cmds: ui.Cmds<Msg>) {
+    if !s.dj_on { return }
+    s.dj_count += 1
+    if s.dj_count % 4 != 0 { return }
+    let song = s.lib.songs.get(song_id)
+    let title = clean_dj_text(song.name)
+    let by = clean_dj_text(song.by)
+    let intro = if by.is_empty() {
+        "Switching up the vibe now. Here is $title."
+    } else {
+        match (s.dj_count / 4) % 4 {
+            0 => "Switching up the vibe now. Here is $title by $by."
+            1 => "Changing lanes for this next set. Starting with $by and $title."
+            2 => "Keeping it fresh for you. Up next, $title from $by."
+            _ => "Alright, let's bring a new energy. Here's $by with $title."
+        }
+    }
+    s.wishes.push(.Speak(intro))
+    let label = if by.is_empty() { song.name.clone() } else { by }
+    s.say("BloodDJ: Switching vibes to $label", .Plain, mut cmds)
+    if !s.offline && !s.force_offline && (s.who is .In { .. }) && !song.is_local() {
+        let radio_uri = "bloodify:radio:${song.uri}"
+        s.dj_radio = radio_uri.clone()
+        s.asks.push(.List(radio_uri))
+    }
+}
+
+/// Logs a local play for "Wrapped Anytime" stats (skipped in Private Session).
+pub fn State.record_play(mut s: State, song_id: u32) {
+    if s.private_session { return }
+    let song = s.lib.songs.get(song_id)
+    s.stats_plays += 1
+    s.stats_sec += song.ms / 1000
+    if !song.by.is_empty() && (s.stats_artists.contains(song.by) || s.stats_artists.len() < 1000) {
+        let cur = s.stats_artists.get_cloned(song.by) ?? 0
+        s.stats_artists.insert(song.by.clone(), cur + 1)
+    }
+}
+
+/// Local + Online-Enriched BloodDJ: curates a fresh shuffled set, speaks an offline SAPI intro, and pulls fresh radio seeds when online.
+priv fn State.start_dj(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let pool: Vec<u32> = []
+    if s.offline || s.force_offline || (s.who is .Guest) {
+        if s.lib.list(LOCAL) is .Some(l) {
+            for r in l.rows {
+                if !s.song_blocked(r.song) {
+                    pool.push(r.song)
+                    if pool.len() >= 120 { break }
+                }
+            }
+        }
+    } else if s.lib.list(LIKED) is .Some(l) {
+        for r in l.rows {
+            if !s.song_blocked(r.song) {
+                pool.push(r.song)
+                if pool.len() >= 120 { break }
+            }
+        }
+    }
+    if pool.is_empty() {
+        for i in 0..s.lib.songs.len() {
+            let id = i.to_u32()
+            let song = s.lib.songs.get(id)
+            if !s.song_blocked(id) && (!(s.offline || s.force_offline) || song.is_local()) {
+                pool.push(id)
+                if pool.len() >= 120 { break }
+            }
+        }
+    }
+    if pool.is_empty() {
+        s.say("BloodDJ needs songs in your library or local folders first", .Grave, mut cmds)
+        return
+    }
+    let rapid = s.play.loading
+    s.dj_on = true
+    s.dj_count = 0
+    s.queue.smart = false
+    s.queue.repeat = .Off
+    s.queue.shuffle = true
+    let start_at = s.dj_artist_idx % pool.len()
+    s.dj_artist_idx += 7
+    s.queue.start("bloodify:dj", "BloodDJ", pool, .Some(start_at))
+    if s.queue.now is .Some(e) {
+        let first = s.lib.songs.get(e.song)
+        let title = clean_dj_text(first.name)
+        let by = clean_dj_text(first.by)
+        let intro = if by.is_empty() {
+            "Hey, it's your DJ. Coming up next, $title."
+        } else {
+            match s.ticket % 4 {
+                0 => "Hey, it's your DJ. Here's $title by $by."
+                1 => "Switching the vibe up now with $title by $by."
+                2 => "Next up for you, $title from $by."
+                _ => "Coming right up, $by with $title."
+            }
+        }
+        if !rapid {
+            s.wishes.push(.Speak(intro))
+            if !s.offline && !s.force_offline && (s.who is .In { .. }) && !first.is_local() {
+                let radio_uri = "bloodify:radio:${first.uri}"
+                s.dj_radio = radio_uri.clone()
+                s.asks.push(.List(radio_uri))
+            }
+        }
+        s.queue_play(e, rapid, mut cmds)
+        s.say("BloodDJ: ${first.name}", .Plain, mut cmds)
+    }
+}
+
+/// Goes on to the next song that can be played. Rapid skips while loading are debounced so 50-500 skips send 1 AudioKey.
 fn State.skip(mut s: State, asked: bool, mut cmds: ui.Cmds<Msg>) {
+    if !asked && s.sleep_end_track {
+        s.sleep_end_track = false
+        s.play.on = false
+        s.orders.push(.Pause)
+        s.say("Sleep timer paused at end of track", .Plain, mut cmds)
+        return
+    }
+    let last_uri = if s.song_now() is .Some(n) && !n.is_local() { n.uri.clone() } else { "" }
+    let rapid = asked && s.play.loading
     for _ in 0..s.queue.len() + s.queue.context.len() + 1 {
         let .Some(e) = s.queue.next(asked) else {
+            if !asked && s.autoplay && !s.offline && !s.force_offline && !last_uri.is_empty() {
+                let uri = "bloodify:radio:$last_uri"
+                s.autoplay_radio = uri.clone()
+                s.asks.push(.List(uri))
+                s.say("Autoplay: finding similar songs…", .Plain, mut cmds)
+                return
+            }
             s.play.on = false
             s.play.loading = false
             s.orders.push(.Stop)
             return
         }
-        if s.lib.songs.get(e.song).blocked.is_empty() {
-            s.start(e, mut cmds)
+        if !s.song_blocked(e.song) {
+            s.queue_play(e, rapid, mut cmds)
+            if !rapid && s.dj_on { s.dj_vibe_check(e.song, mut cmds) }
             return
         }
     }
@@ -650,10 +1065,11 @@ fn State.skip(mut s: State, asked: bool, mut cmds: ui.Cmds<Msg>) {
 /// Goes back to the last song that can be played; where there is none, this one begins anew.
 priv fn State.back(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let was = s.queue.clone()
+    let rapid = s.play.loading
     for _ in 0..s.queue.past.len() + s.queue.context.len() + 1 {
         let .Some(e) = s.queue.back() else { break }
-        if s.lib.songs.get(e.song).blocked.is_empty() {
-            s.start(e, mut cmds)
+        if !s.song_blocked(e.song) {
+            s.queue_play(e, rapid, mut cmds)
             return
         }
     }
@@ -667,7 +1083,7 @@ pub fn State.prepare(mut s: State) {
     s.queue.look_ahead()
     // What can't be played is passed over here already.
     while s.queue.peek(false) is .Some(e) {
-        if (s.queue.repeat is .One) || s.lib.songs.get(e.song).blocked.is_empty() { break }
+        if (s.queue.repeat is .One) || !s.song_blocked(e.song) { break }
         s.queue.remove([e.key])
     }
     let .Some(e) = s.queue.peek(false) else {
@@ -758,12 +1174,20 @@ priv fn State.zoom_to(mut s: State, x: f32) {
 }
 priv fn nice_zoom(x: f32) -> f32 { std.f32.clamp(std.f32.round(x * 20.0) / 20.0, 0.8, 1.8) }
 pub fn State.tell_eq(mut s: State) { s.orders.push(.Eq(if s.eq_on { s.eq.clone() } else { sound.Preset.Flat.curve() })) }
+pub fn State.tell_dsp(mut s: State) { s.orders.push(.Dsp(s.dsp)) }
+pub fn speed_label(code: u8) -> str {
+    match code { 0 => "0.75x", 1 => "0.85x", 3 => "1.15x", 4 => "1.25x", 5 => "1.5x", 6 => "2.0x", _ => "1.0x" }
+}
 
 /// Plays a list from row `at`, or from its start. One that is not here yet is read first.
 priv fn in_order(l: List, order: Vec<u32>) -> Vec<u32> { if order.is_empty() { [r.song for r in l.rows] } else { [l.rows[k.to_u64()].song for k in order] } }
 
 /// Plays a list in the order in which it shows; `at` is a row of the list itself.
 priv fn State.play_list(mut s: State, uri: str, at: Option<u64>, mixed: bool, mut cmds: ui.Cmds<Msg>) {
+    if is_dj_list(s, uri) {
+        s.start_dj(mut cmds)
+        return
+    }
     let songs: Vec<u32> = []
     let name = ""
     let from = at
@@ -778,24 +1202,42 @@ priv fn State.play_list(mut s: State, uri: str, at: Option<u64>, mixed: bool, mu
         s.asks.push(.List(uri.clone()))
         return
     }
+    let rapid = s.play.loading
     s.when_here = .None
+    s.dj_on = false
+    s.dj_radio = ""
     s.lib.played(uri, s.today_ms)
     if mixed { s.queue.shuffle = true }
     s.queue.start(uri, name, songs, from)
     if s.queue.now is .Some(e) {
         // From the start of a list the first song that can be played begins; a chosen one says why it can't.
-        if at is .None && !s.lib.songs.get(e.song).blocked.is_empty() { s.skip(true, mut cmds) } else { s.start(e, mut cmds) }
+        if at is .None && s.song_blocked(e.song) { s.skip(true, mut cmds) } else { s.queue_play(e, rapid, mut cmds) }
     }
 }
 
 pub fn State.want_words(mut s: State) {
-    if !(s.right is .Lyrics | .Now) && !(s.stage && s.stage_words) { return }
+    if !(s.right is .Lyrics | .Now) && !(s.place is .Lyrics) && !(s.stage && s.stage_words) { return }
     let .Some(n) = s.play.song else { return }
+    let song = s.lib.songs.get(n)
+    if (s.right is .Now) && !song.is_local() && !s.offline && !s.force_offline && (s.who is .In { .. }) {
+        if song.by_uris.len() > 0 {
+            let a_uri = song.by_uris[0].clone()
+            if s.lib.list(a_uri) is .None && s.artist_asked != a_uri {
+                s.artist_asked = a_uri.clone()
+                s.asks.push(.List(a_uri))
+            }
+        }
+        if s.credits.uri != song.uri && s.credits_asked != song.uri {
+            s.credits_asked = song.uri.clone()
+            s.credits = CreditsView { uri: song.uri.clone(), song: song.name.clone() }
+            s.asks.push(.Credits(song.uri.clone()))
+        }
+    }
     if s.words_of == .Some(n) { return }
     s.words_of = .Some(n)
     s.words = .Loading
     s.words_off = .None
-    let uri = s.lib.songs.get(n).uri.clone()
+    let uri = song.uri.clone()
     s.asks.push(.Words(uri))
 }
 
@@ -866,7 +1308,7 @@ priv fn State.press(mut s: State, move on: Spot, x: f32, y: f32, clicks: u32, mo
         }
     }
     let d = s.things(on)
-    if d.songs.len() == 1 && d.list.is_empty() { s.warm = s.lib.songs.get(d.songs[0]).uri.clone() }
+    if d.songs.len() == 1 && d.list.is_empty() && !s.play.loading && !s.dj_on { s.warm = s.lib.songs.get(d.songs[0]).uri.clone() }
     s.drag = .Some(Drag { x, y, x0: x, y0: y, clicks: if mods.cmd || mods.shift { 0 } else { clicks }, ..d })
 }
 
@@ -944,10 +1386,13 @@ priv fn State.open(mut s: State, on: Spot, mut cmds: ui.Cmds<Msg>) {
     match on {
         .Row(i) => {
             if s.place is .Search {
+                let rapid = s.play.loading
                 let all = s.found.songs.clone()
                 s.remember_search()
+                s.dj_on = false
+                s.dj_radio = ""
                 s.queue.start("search", "", all, .Some(i))
-                if s.queue.now is .Some(e) { s.start(e, mut cmds) }
+                if s.queue.now is .Some(e) { s.queue_play(e, rapid, mut cmds) }
             } else if s.open_list() is .Some(l) {
                 let k = s.row_at(i) ?? return
                 let uri = l.uri.clone()
@@ -1027,6 +1472,16 @@ priv fn State.right_click(mut s: State, move on: Spot, x: f32, y: f32) {
             } else {
                 items.push(Choice { label: if have { "Remove from your library" } else { "Add to your library" }, symbol: if have { "minus.circle" } else { "plus.circle" }, act: .Follow, line: true })
             }
+            if sort is .Artist {
+                let blocked = s.blocked_artists.contains(d.list)
+                items.push(Choice { label: if blocked { "Allow this artist" } else { "Don't play this artist" }, symbol: "nosign", act: .BlockArtist })
+            }
+            if (sort is .Playlist | .Album) && !d.songs.is_empty() {
+                items.push(Choice { label: "Add to other playlist", symbol: "plus", act: .AddTo, more: true })
+            }
+            if sort is .Playlist | .Album {
+                items.push(Choice { label: if s.dsp.crossfade_s > 0 { "Turn off mix (${s.dsp.crossfade_s}s)" } else { "Turn on mix" }, symbol: "waveform", act: .ToggleMix })
+            }
             if !(sort is .Artist) && !mine { items.push(Choice { label: "Start a radio", symbol: "dot.radiowaves.left.and.right", act: .Radio }) }
             if d.list.starts_with("spotify:") { items.push(Choice { label: "Copy the link", symbol: "link", act: .CopyLink }) }
             if mine { items.push(Choice { label: "Delete", symbol: "trash", act: .DeleteList, line: true, grave: true }) }
@@ -1049,6 +1504,11 @@ priv fn State.right_click(mut s: State, move on: Spot, x: f32, y: f32) {
             items.push(Choice { label: "Go to song radio", symbol: "dot.radiowaves.left.and.right", act: .Radio, line: true })
             items.push(Choice { label: "Go to artist", symbol: "person", act: .Artist, more: several })
             if several { for i in 0..names.len() { subs.push(Choice { label: names[i].clone(), symbol: "person", act: .ArtistNo(i) }) } }
+            let akey = if one.by_uris.len() > 0 { one.by_uris[0].clone() } else { one.by.clone() }
+            if !akey.is_empty() {
+                let blocked = s.blocked_artists.contains(akey)
+                items.push(Choice { label: if blocked { "Allow this artist" } else { "Don't play this artist" }, symbol: "nosign", act: .BlockArtist })
+            }
             items.push(Choice { label: "Go to album", symbol: "square.stack", act: .Album })
             items.push(Choice { label: "View credits", symbol: "info.circle", act: .Credits })
             items.push(Choice { label: "Copy link", symbol: "link", act: .CopyLink, line: true })
@@ -1148,6 +1608,30 @@ priv fn State.act(mut s: State, a: Act, mut cmds: ui.Cmds<Msg>) {
                 }
                 s.change(.Enter { side: x, at: 0 }, "Added to your library", mut cmds)
             }
+        }
+        .BlockArtist => {
+            let (key, label) = if !m.uri.is_empty() && (sort_of(m.uri) is .Artist) {
+                (m.uri.clone(), s.name_of(m.uri))
+            } else if m.songs.len() > 0 {
+                let song = s.lib.songs.get(m.songs[0])
+                let k = if song.by_uris.len() > 0 { song.by_uris[0].clone() } else { song.by.clone() }
+                (k, song.by.clone())
+            } else { ("", "") }
+            if key.is_empty() { return }
+            let who = if label.is_empty() { "this artist" } else { label }
+            if s.blocked_artists.remove(key) {
+                s.say("Allowed $who again", .Plain, mut cmds)
+            } else if s.blocked_artists.len() < 500 {
+                let _ = s.blocked_artists.insert(key)
+                s.say("Won't play $who", .Plain, mut cmds)
+                if s.play.song is .Some(now_id) && s.song_blocked(now_id) { s.skip(true, mut cmds) }
+            }
+            s.prepare()
+        }
+        .ToggleMix => {
+            s.dsp.crossfade_s = if s.dsp.crossfade_s > 0 { 0 } else { 6 }
+            s.tell_dsp()
+            s.say(if s.dsp.crossfade_s > 0 { "Mix crossfade on (${s.dsp.crossfade_s}s)" } else { "Mix crossfade off" }, .Plain, mut cmds)
         }
     }
 }
@@ -1358,7 +1842,7 @@ priv fn State.dialog_ok(mut s: State, mut cmds: ui.Cmds<Msg>) {
             if s.place.key() == list { s.go(.Home) }
             s.change(.Leave { list }, "Deleted $name", mut cmds)
         }
-        .Keys | .Credits => {}
+        .Keys | .Credits | .ArtistAbout(_) => {}
     }
 }
 

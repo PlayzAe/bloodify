@@ -6,8 +6,8 @@ namespace bloodify
 /// never let go, and one that went is back from the disk in a few ms.
 const SMALL_MOST: u64 = 90
 const BIG_MOST: u64 = 16
-const SMALL: f32 = 48.0
-const BIG: f32 = 208.0
+const SMALL: f32 = 88.0
+const BIG: f32 = 400.0
 
 /// Four addresses in one, for a list without a picture of its own: they are drawn two by two.
 pub const MOSAIC: str = "mosaic:"
@@ -52,7 +52,10 @@ pub linear struct Covers {
     pub scale: f32 = 2.0
 }
 
-pub fn Covers.side(c: Covers, big: bool) -> u32 { ((if big { BIG } else { SMALL }) * c.scale).to_u32() }
+pub fn Covers.side(c: Covers, big: bool) -> u32 {
+    let raw = ((if big { BIG } else { SMALL }) * c.scale).to_u32()
+    if big { std.num.clamp(raw, 400, 640) } else { std.num.clamp(raw, 88, 160) }
+}
 
 pub fn Covers.new() -> Covers { Covers { all: Map.new(), wanted: std.sync.Mutex.new([]), whole: std.sync.Mutex.new(Map.new()), asked: Map.new(), frame: 1 } }
 

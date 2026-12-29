@@ -5,8 +5,8 @@ namespace bloodify
 pub struct Pic { pub want: Want, pub pixels: Vec<u8>, pub side: u32, pub tokens: Vec<shader.Setting>, pub tall: u32 = 0 }
 pub enum Painted { Here(Pic), Missing(Want) }
 
-/// What the two workers do: pictures, and the files on this Mac.
-pub enum Chore { Paint(Want), Files(ToFiles), Rest }
+/// What the two workers do: pictures, fallback audio lookup, and the files on this Mac.
+pub enum Chore { Paint(Want), Files(ToFiles), Fallback { ticket: u64, title: str, artist: str }, Rest }
 
 /// A worker. It ends when its inbox closes.
 pub fn work_on(dir: str, made_up: str, inbox: std.sync.Channel<Chore>, out: std.sync.Channel<Painted>, news: std.sync.Channel<News>, wake: () -> ()) needs { librespot.Web, librespot.Journal, std.sys.Fs, std.tasks.Tasks, MacAny } {
@@ -24,6 +24,7 @@ pub fn work_on(dir: str, made_up: str, inbox: std.sync.Channel<Chore>, out: std.
                     let _ = out.try_send(made)
                 }
                 .Files(x) => files(x, news)
+                .Fallback { ticket, title, artist } => fetch_fallback(dir, ticket, title, artist, news)
                 .Rest => continue
             }
             wake()
@@ -117,4 +118,80 @@ priv fn files(m: ToFiles, news: std.sync.Channel<News>) needs { std.sys.Fs, std.
                 let _ = news.try_send(.List { list: List { uri: LOCAL, name: on_pc("On This Mac"), rows, total: n }, songs })
             }
         }
+}
+
+priv fn url_encode_query(s: str) -> str {
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    let lim = std.num.min(s.len(), 160)
+    for i in 0..lim {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+        if ok {
+            out.push(s[i..i + 1])
+        } else if b == ' ' {
+            out.push("+")
+        } else {
+            let hi = (b >> 4).to_u64()
+            let lo = (b & 0x0f).to_u64()
+            out.push("%")
+            out.push(hex[hi..hi + 1])
+            out.push(hex[lo..lo + 1])
+        }
+    }
+    out
+}
+
+priv fn json_str_field(body: [u8], key: str) -> str {
+    let text = std.text.from_utf8_lossy(body)
+    let needle = "\"$key\":\""
+    let start = (try text.find(needle)).ok() ?? return ""
+    let at = start + needle.len()
+    let out: Vec<u8> = []
+    let i = at
+    while i < text.len() && out.len() < 512 {
+        let b = text.byte(i)
+        if b == '"' { break }
+        if b == '\\' && i + 1 < text.len() {
+            let nxt = text.byte(i + 1)
+            if nxt == '/' || nxt == '"' || nxt == '\\' { out.push(nxt) }
+            i += 2
+            continue
+        }
+        out.push(b)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Multi-mirror zero-dependency audio fallback (disk cache -> iTunes M4A -> Deezer MP3) when Spotify refuses keys.
+priv fn fetch_fallback(dir: str, ticket: u64, title: str, artist: str, news: std.sync.Channel<News>) needs { librespot.Web, librespot.Journal, std.sys.Fs } {
+    let hash = std.enc.hex_str(std.crypto.sha256("$artist|$title"))[0..24].clone()
+    for (ext, src) in [("m4a", "Cache"), ("mp3", "Cache")] {
+        let p = "$dir/fb_$hash.$ext"
+        let had = (try std.sys.Fs.read(p)).ok() ?? []
+        if had.len() > 4096 {
+            let _ = news.try_send(.FallbackReady { ticket, path: p, source: src.clone() })
+            return
+        }
+    }
+    let q = url_encode_query("$artist $title")
+    let mirrors: Vec<(str, str, str, str)> = [
+        ("https://itunes.apple.com/search?term=$q&entity=song&limit=1", "previewUrl", "m4a", "iTunes"),
+        ("https://api.deezer.com/search?q=$q&limit=1", "preview", "mp3", "Deezer"),
+    ]
+    for (api_url, field, ext, src) in mirrors {
+        let resp = (try librespot.fetch(librespot.Request { url: api_url.clone() }, "fallback search ($src)")).ok() ?? continue
+        if resp.status != 200 || resp.body.is_empty() { continue }
+        let media_url = json_str_field(resp.body.view_of(), field)
+        if !media_url.starts_with("https://") || media_url.len() > 512 || media_url.contains(" ") { continue }
+        let audio = (try librespot.fetch(librespot.Request { url: media_url }, "fallback audio ($src)")).ok() ?? continue
+        if audio.status != 200 || audio.body.len() < 4096 || audio.body.len() > 16_000_000 { continue }
+        let path = "$dir/fb_$hash.$ext"
+        if (try std.sys.Fs.write_atomic(path, audio.body)).is_ok() {
+            let _ = news.try_send(.FallbackReady { ticket, path, source: src.clone() })
+            return
+        }
+    }
+    let _ = news.try_send(.FallbackFailed { ticket, why: "Spotify refused the song key and no fallback stream matched" })
 }

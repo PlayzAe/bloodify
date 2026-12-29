@@ -46,7 +46,7 @@ fn draw_vein(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
 fn draw_transport(mut v: ui.View<Msg>, look: Look, s: State, big: f32) {
     let st = v.style(ui.Style { corners: .Circle, bg: .Some(ink(TEXT)), hover_bg: .Some(ink(0xffffff)), pressed_bg: .Some(ink(0xd8cfd0)) })
     v.row("transport", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { v =>
-        if !s.slim() { switch(mut v, s.way(), "mix", "shuffle", if s.queue.shuffle { "Shuffle is on" } else { "Shuffle" }, lamp(s.queue.shuffle), 36.0, 17.0, .Shuffle) }
+        if !s.slim() { smart_shuffle_switch(mut v, s.way(), "mix", s, 36.0, 17.0) }
         icon(mut v, s.way(), "back", "backward.fill", "Previous", 40.0, 19.0, TEXT, .Previous)
         v.stack("play", ui.Box { w: px(big), h: px(big), style: st }) { v =>
             unseen(mut v, "b", if s.play.on { "Pause" } else { "Play" }, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()) }, .Toggle)
@@ -58,7 +58,13 @@ fn draw_transport(mut v: ui.View<Msg>, look: Look, s: State, big: f32) {
         }
         tip(mut v, if s.play.on { "Pause" } else { "Play" }, (!s.rolling && v.hover_within(v.scope_id().child("play"))))
         icon(mut v, s.way(), "next", "forward.fill", "Next", 40.0, 19.0, TEXT, .Next)
-        if !s.slim() { switch(mut v, s.way(), "again", if s.queue.repeat is .One { "repeat.1" } else { "repeat" }, "Repeat", lamp(!(s.queue.repeat is .Off)), 36.0, 17.0, .Repeat) }
+        if !s.slim() {
+            if s.dj_on {
+                icon(mut v, s.way(), "again", "repeat", "Repeat disabled during DJ", 36.0, 17.0, 0x3a3234, .Nothing)
+            } else {
+                switch(mut v, s.way(), "again", if s.queue.repeat is .One { "repeat.1" } else { "repeat" }, "Repeat", lamp(!(s.queue.repeat is .Off)), 36.0, 17.0, .Repeat)
+            }
+        }
     }
 }
 
@@ -127,7 +133,10 @@ fn draw_parts(mut v: ui.View<Msg>, look: Look, s: State, side: f32) {
     v.row("parts", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { v =>
         v.row("now", ui.Box { w: px(side), gap: 14.0, align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: 12.0, bottom: 0.0 } }) { v =>
             if s.song_now() is .Some(song) {
-                cover(mut v, look, "c", song.cover, song.album, 56.0, 6.0)
+                v.stack("cov", ui.Box { w: px(56.0), h: px(56.0) }) { v =>
+                    v.on_click(.Act(.Album))
+                    cover(mut v, look, "c", song.cover, song.album, 56.0, 6.0)
+                }
                 v.col("w", ui.Box { w: .Hug, max_w: std.f32.max(side - if s.slim() { 134.0 } else { 190.0 }, 60.0) }) { v =>
                     words_button(mut v, "t", song.name, type_of(16.0, MEDIUM, TEXT), .Act(.Album))
                     if s.play.loading && s.play.waited >= WAIT_LONG && !song.uri.starts_with("file:") {
@@ -160,13 +169,27 @@ fn draw_parts(mut v: ui.View<Msg>, look: Look, s: State, side: f32) {
                 }
                 v.spacer("sp", px(8.0), px(1.0))
             }
+            // BloodDJ orb: shown only while DJ is active (matches Spotify; vanishes when playing a normal song).
+            if s.dj_on {
+                v.stack("dj", ui.Box { w: px(34.0), h: px(34.0) }) { v =>
+                    unseen(mut v, "b", "BloodDJ — Change vibe", ui.Style { corners: .Circle, bg: .Some(ink(0x1368d6)), hover_bg: .Some(ink(0x1a7cf2)) }, .BloodDj)
+                    v.canvas_static("dj_on", ui.Size { w: 34.0, h: 34.0 }) { mut c =>
+                        let m = ui.canvas.Pt.new(17.0, 17.0)
+                        c.arc(m, 8.0, 0.0, 6.283185, ui.canvas.StrokeStyle { width: 2.2, ink: ink(0x1ed760), caps: ui.CAP_ROUND })
+                    }
+                }
+                tip(mut v, "BloodDJ — Change vibe", (!s.rolling && v.hover_within(v.scope_id().child("dj"))))
+            }
             switch(mut v, s.way(), "now", "play.square", "Now playing", lamp(s.right is .Now), 36.0, 18.0, .Show(.Now))
             switch(mut v, s.way(), "words", "quote.bubble", "Lyrics", lamp(s.right is .Lyrics), 36.0, 18.0, .Show(.Lyrics))
             switch(mut v, s.way(), "line", "queue", "Queue", lamp(s.right is .Queue), 36.0, 18.0, .Show(.Queue))
-            icon(mut v, s.way(), "stage", "sparkles.tv", "Visualizer", 36.0, 18.0, DIM, .Stage(true))
-            v.spacer("s2", px(6.0), px(1.0))
+            switch(mut v, s.way(), "eq", "slider.vertical.3", "Equalizer", lamp(s.eq_open || (s.place is .Equalizer)), 34.0, 17.0, .Equalizer)
+            icon(mut v, s.way(), "stage", "sparkles.tv", "Visualizer", 34.0, 18.0, DIM, .Stage(true))
+            v.spacer("s2", px(4.0), px(1.0))
             icon(mut v, s.way(), "mute", if s.muted || s.volume == 0.0 { "speaker.slash.fill" } else if s.volume < 0.5 { "speaker.wave.1.fill" } else { "speaker.wave.2.fill" }, "Mute", 32.0, 16.0, DIM, .Mute)
-            slider(mut v, s.way(), "volume", "Volume", if s.muted { 0.0 } else { s.volume }, 92.0) { x => .Volume(x) }
+            slider(mut v, s.way(), "volume", "Volume", if s.muted { 0.0 } else { s.volume }, 84.0) { x => .Volume(x) }
+            if std.os.target() is .Windows { icon(mut v, s.way(), "mini", "pip", "Open Miniplayer", 30.0, 14.0, DIM, .Miniplayer) }
+            icon(mut v, s.way(), "full", "arrow.up.left.and.arrow.down.right", "Full screen", 30.0, 14.0, DIM, .Fullscreen)
             v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.VolumeBy(0.0 - dy * 0.0022)) } else { .Pass } }
         }
     }

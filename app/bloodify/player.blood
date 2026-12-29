@@ -102,6 +102,14 @@ pub linear struct Deck {
     priv silent: bool
     priv pulled: Vec<f32>
     priv eq: sound.Eq
+    priv dsp: AudioDsp
+    priv kar_lp_l: f32
+    priv rev_l: Vec<f32>
+    priv rev_r: Vec<f32>
+    priv rev_at: u64
+    priv fade_in: u64
+    priv spd_pos: f32
+    priv spd_prev: [f32; 2]
     priv volume: f64
     priv gain: f32
     priv reel: Option<Reel>
@@ -143,7 +151,7 @@ pub fn Deck.new(silent: bool) -> Deck {
     let eq = sound.Eq.new()
     eq.settle()
     Deck {
-        speaker: .None, silent, pulled: [], eq, volume: 0.35, gain: 1.0, reel: .None, want: .None, next: .None, primed: .None, parked: [], asked: [], piece: Vec.filled(16_384, 0), block: [], sent: 0,
+        speaker: .None, silent, pulled: [], eq, dsp: AudioDsp {}, kar_lp_l: 0.0, rev_l: [], rev_r: [], rev_at: 0, fade_in: 0, spd_pos: 0.0, spd_prev: [0.0, 0.0], volume: 0.35, gain: 1.0, reel: .None, want: .None, next: .None, primed: .None, parked: [], asked: [], piece: Vec.filled(16_384, 0), block: [], sent: 0,
         written: 0, began: 0, base: 0, heard_ticket: 0, follows: .None, playing: false, started: false, since: 0, thin: false, turn: 1, nth: 0, done: false, tend_at: 0, tend_next_at: 0, took_ms: 0, opening: 0, speaker_ms: 0,
     }
 }
@@ -341,6 +349,14 @@ priv fn Deck.obey(mut d: Deck, o: Order, ring: std.sync.Mutex<Ring>, errands: st
             if d.speaker is .Some(s) { s.volume(d.volume) }
         }
         .Eq(c) => d.eq.set_curve(c)
+        .Dsp(cfg) => {
+            d.dsp = cfg
+            if cfg.reverb && d.rev_l.is_empty() {
+                d.rev_l = Vec.filled(2053, 0.0)
+                d.rev_r = Vec.filled(1687, 0.0)
+                d.rev_at = 0
+            }
+        }
         .Stop => {
             d.playing = false
             d.hush(ring)
@@ -378,6 +394,7 @@ priv fn Deck.begin(mut d: Deck, w: Wanted, move song: Vec<librespot.Song>, ring:
         return
     } }
     d.put_reel(move r)
+    d.fade_in = 0
     d.heard_ticket = w.ticket
     d.since = w.since
     d.base = 0
@@ -496,11 +513,84 @@ priv fn Reel.read(mut r: Reel, mut block: Vec<f32>, mut piece: Vec<u8>) -> Got n
 }
 
 /// What makes this song as loud as the others, from what Spotify measured of it, and never so much that it clips.
-priv fn Reel.gain(r: Reel) -> f32 {
-    if r.song.is_empty() { return 1.0 }
+priv fn Reel.gain(r: Reel, norm: u8) -> f32 {
+    if norm == 0 || r.song.is_empty() { return 1.0 }
     let g = r.song[0].gain
-    let k = std.f32.pow(10.0, std.f32.clamp(g.track_db, -24.0, 12.0) / 20.0)
+    let shift: f32 = match norm { 2 => -5.0, 3 => 3.0, _ => 0.0 }
+    let k = std.f32.pow(10.0, std.f32.clamp(g.track_db + shift, -24.0, 12.0) / 20.0)
     if g.track_peak > 0.01 { std.f32.min(k, 1.0 / g.track_peak) } else { std.f32.min(k, 1.0) }
+}
+
+priv fn speed_ratio(code: u8) -> f32 {
+    match code { 0 => 0.75, 1 => 0.85, 3 => 1.15, 4 => 1.25, 5 => 1.5, 6 => 2.0, _ => 1.0 }
+}
+
+priv fn Deck.apply_dsp(mut d: Deck) {
+    let cfg = d.dsp
+    if !cfg.mono && !cfg.karaoke && !cfg.reverb && cfg.crossfade_s == 0 && cfg.speed == 2 { return }
+    // Playback speed / pitch resampler (linear interpolation, interleaved stereo).
+    if cfg.speed != 2 && d.block.len() >= 4 {
+        let ratio = speed_ratio(cfg.speed)
+        let frames = d.block.len() / 2
+        let out: Vec<f32> = []
+        let pos = d.spd_pos
+        while pos < frames.to_f32() {
+            let idx = pos.to_u64()
+            let frac = pos - idx.to_f32()
+            let l0 = if idx == 0 { d.spd_prev[0] } else { d.block[(idx - 1) * 2] }
+            let r0 = if idx == 0 { d.spd_prev[1] } else { d.block[(idx - 1) * 2 + 1] }
+            let l1 = d.block[idx * 2]
+            let r1 = d.block[idx * 2 + 1]
+            out.push(l0 + (l1 - l0) * frac)
+            out.push(r0 + (r1 - r0) * frac)
+            pos += ratio
+        }
+        d.spd_prev = [d.block[(frames - 1) * 2], d.block[(frames - 1) * 2 + 1]]
+        d.spd_pos = pos - frames.to_f32()
+        d.block = out
+    }
+    let frames = d.block.len() / 2
+    let fade_total = cfg.crossfade_s.to_u64() * 44_100
+    for i in 0..frames {
+        let l = d.block[i * 2]
+        let r = d.block[i * 2 + 1]
+        // Real-time Karaoke / Vocal isolation: keep low bass (< ~220 Hz) + stereo sides, attenuate center vocal band.
+        if cfg.karaoke {
+            let mid = (l + r) * 0.5
+            let side = (l - r) * 0.5
+            d.kar_lp_l += (mid - d.kar_lp_l) * 0.031
+            let kept = d.kar_lp_l
+            l = kept + side * 1.15
+            r = kept - side * 1.15
+        }
+        if cfg.mono {
+            let m = (l + r) * 0.5
+            l = m
+            r = m
+        }
+        // Lightweight dual-comb stereo reverb ("Slowed + Reverb").
+        if cfg.reverb && d.rev_l.len() == 2053 && d.rev_r.len() == 1687 {
+            let il = d.rev_at % 2053
+            let ir = d.rev_at % 1687
+            let dl = d.rev_l[il]
+            let dr = d.rev_r[ir]
+            d.rev_l[il] = std.f32.clamp(l + dr * 0.36, -1.5, 1.5)
+            d.rev_r[ir] = std.f32.clamp(r + dl * 0.36, -1.5, 1.5)
+            l = std.f32.clamp(l * 0.82 + dl * 0.26, -1.0, 1.0)
+            r = std.f32.clamp(r * 0.82 + dr * 0.26, -1.0, 1.0)
+            d.rev_at += 1
+        }
+        // Equal-power fade-in when crossfade is enabled.
+        if fade_total > 0 && d.fade_in < fade_total {
+            let t = d.fade_in.to_f32() / fade_total.to_f32()
+            let env = t * t * (3.0 - 2.0 * t)
+            l *= env
+            r *= env
+            d.fade_in += 1
+        }
+        d.block[i * 2] = l
+        d.block[i * 2 + 1] = r
+    }
 }
 
 /// Fills the speaker as far as it goes, over the end of one song into the next.
@@ -518,12 +608,13 @@ pub fn Deck.fill(mut d: Deck, ring: std.sync.Mutex<Ring>, errands: std.sync.Chan
         d.sent = 0
         let taken = std.mem.replace(mut d.reel, .None)
         if move taken is .Some(r) {
-            d.gain = r.gain()
+            d.gain = r.gain(d.dsp.norm)
             let got: Result<Got, Broken> = try r.read(mut d.block, mut d.piece)
             match got {
                 .Ok(.Some) => {
                     d.put_reel(move r)
                     if d.gain != 1.0 { for x in mut d.block { x *= d.gain } }
+                    d.apply_dsp()
                     d.eq.process(mut d.block.items.slice_mut(0, d.block.len()))
                 }
                 .Ok(.Waiting) => {
@@ -569,6 +660,7 @@ priv fn Deck.follow(mut d: Deck, move old: Reel, told: std.sync.Channel<Told>) -
             if move made is .Some(r) {
                 Reel.close(move old)
                 d.put_reel(move r)
+                d.fade_in = 0
                 d.tend_at = 0
                 d.follows = .Some((d.written, ticket))
                 d.next = .None

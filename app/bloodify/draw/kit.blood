@@ -160,6 +160,7 @@ fn fluent(name: str) -> Option<str> {
         "square.grid.2x2" => "\u{F0E2}", "square.grid.3x3" => "\u{E80A}", "checkmark.circle.fill" => "\u{EC61}", "circle" => "\u{EA3A}",
         "wifi.slash" => "\u{F384}", "exclamationmark.circle" => "\u{E783}", "exclamationmark.triangle.fill" => "\u{E7BA}", "pin.slash" => "\u{E77A}",
         "dot.radiowaves.left.and.right" => "\u{E93E}", "arrow.up.left.and.arrow.down.right" => "\u{E740}", "arrow.uturn.backward" => "\u{E7A7}", "command" => "\u{E945}", "keyboard" => "\u{E765}",
+        "arrow.down.circle" => "\u{E896}", "checkmark.seal.fill" => "\u{E73E}", "nosign" => "\u{F140}", "pip" => "\u{E8A7}",
         _ => return .None,
     })
 }
@@ -236,6 +237,30 @@ fn switch(mut v: ui.View<Msg>, way: Way, key: str, name: str, label: str, lit: L
             v.col("dot", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 1.0 } }) { v =>
                 v.decorative()
                 v.rect("d", ui.Box { w: px(4.0), h: px(4.0), style: v.style(ui.Style { corners: .Circle, bg: .Some(ink(BLOOD)) }) })
+            }
+        }
+    }
+}
+
+/// Smart Shuffle button: renders shuffle arrows with a crisp 4-point vector sparkle overlay when Smart Shuffle is active.
+fn smart_shuffle_switch(mut v: ui.View<Msg>, way: Way, key: str, s: State, box: f32, size: f32) {
+    if s.dj_on {
+        icon(mut v, way, key, "shuffle", "Shuffle disabled during DJ", box, size, 0x3a3234, .Nothing)
+        return
+    }
+    let label = if s.queue.smart { "Smart Shuffle is on" } else if s.queue.shuffle { "Shuffle is on" } else { "Shuffle" }
+    v.stack(key, ui.Box { w: px(box), h: px(box) }) { v =>
+        switch(mut v, way, "s", "shuffle", label, lamp(s.queue.shuffle), box, size, .Shuffle)
+        if s.queue.smart {
+            v.canvas_static("spark", ui.Size { w: box, h: box }) { mut c =>
+                let cx = box * 0.25
+                let cy = box * 0.27
+                let r = size * 0.27
+                let w = r * 0.36
+                c.tri_solid(ui.canvas.Pt.new(cx, cy - r), ui.canvas.Pt.new(cx + w, cy), ui.canvas.Pt.new(cx - w, cy), ink(BRIGHT), 0)
+                c.tri_solid(ui.canvas.Pt.new(cx, cy + r), ui.canvas.Pt.new(cx + w, cy), ui.canvas.Pt.new(cx - w, cy), ink(BRIGHT), 0)
+                c.tri_solid(ui.canvas.Pt.new(cx - r, cy), ui.canvas.Pt.new(cx, cy - w), ui.canvas.Pt.new(cx, cy + w), ink(BRIGHT), 0)
+                c.tri_solid(ui.canvas.Pt.new(cx + r, cy), ui.canvas.Pt.new(cx, cy - w), ui.canvas.Pt.new(cx, cy + w), ink(BRIGHT), 0)
             }
         }
     }

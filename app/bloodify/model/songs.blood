@@ -15,6 +15,8 @@ pub struct Song {
     pub cover: str = ""
     pub ms: u64 = 0
     pub explicit: bool = false
+    /// Play count on Spotify (when provided by artist overview).
+    pub plays: u64 = 0
     /// Why it can't be played here; "" when it can.
     pub blocked: str = ""
 }
@@ -93,6 +95,9 @@ pub const LIKED_BY: str = "bloodify:liked:"
 pub fn Card.is_liked(c: Card) -> bool { c.uri != LIKED && c.cover.contains("/liked-songs/") }
 pub fn without_liked(cs: Vec<Card>) -> Vec<Card> { [c.clone() for c in cs if !c.is_liked()] }
 
+@derive(Eq, std.Json, bind.Pack)
+pub struct WebLink { pub name: str, pub url: str }
+
 /// A page with songs: a playlist, an album, an artist, Liked Songs, the files on this Mac.
 @derive(std.Json, bind.Pack)
 pub struct List {
@@ -115,6 +120,14 @@ pub struct List {
     pub can_rename: bool = false
     /// Albums of an artist, or more by the same one.
     pub shelves: Vec<Shelf> = []
+    /// Whether Spotify verified this artist.
+    pub verified: bool = false
+    /// Artist stats for the About card and modal.
+    pub followers: u64 = 0
+    pub world_rank: u64 = 0
+    pub top_cities: Vec<WebLink> = []
+    /// Verified external social/web links for an artist.
+    pub links: Vec<WebLink> = []
 }
 
 @derive(Eq, std.Json, bind.Pack)

@@ -149,13 +149,26 @@ priv fn State.shelf_target(s: State, d: Drag) -> Target {
 pub fn State.inner_w(s: State) -> f32 { s.main_w() - 64.0 }
 pub fn State.main_h(s: State) -> f32 { s.h - BAR_H }
 
-/// On an artist's page, the line with how many of their songs are liked.
+/// On an artist's page, the line with how many of their songs are liked, and the bottom About card.
 pub const LIKED_H: f32 = 74.0 + 88.0 + 32.0
+pub const ABOUT_H: f32 = 310.0
 pub fn State.on_artist(s: State) -> bool { if s.place is .List(u) { sort_of(u) is .Artist } else { false } }
 pub fn State.hero_h(s: State) -> f32 { if s.on_artist() { ARTIST_HERO } else { HERO } }
 /// What stands between an artist's songs and albums: the way to more popular songs, and to the liked ones.
 pub fn State.sees_more(s: State) -> bool { s.on_artist() && s.filter.is_empty() && (if s.open_list() is .Some(l) { l.rows.len() > 5 } else { false }) }
 pub fn State.sees_liked(s: State) -> bool { s.on_artist() && s.liked_here > 0 }
+pub fn State.sees_about(s: State) -> bool { s.on_artist() && (if s.open_list() is .Some(l) { !l.about.is_empty() || l.followers > 0 || !l.links.is_empty() || !l.note.is_empty() } else { false }) }
+
+/// Home shelves visible under the active filter chip (`0 = All`, `1 = Music`, `2 = Podcasts`).
+pub fn State.visible_home(s: State) -> Vec<u64> {
+    if s.home_tab == 0 { return [i for i in 0..s.home.len()] }
+    let out: Vec<u64> = []
+    for i in 0..s.home.len() {
+        let is_pod = s.home[i].name == "Shows to try" || s.home[i].cards.any({ c => c.uri.starts_with("spotify:show:") })
+        if (s.home_tab == 1 && !is_pod) || (s.home_tab == 2 && is_pod) { out.push(i) }
+    }
+    out
+}
 
 /// The credits' lines, one under the other, and the room they have.
 pub fn credit_h(l: CreditLine) -> f32 { if l.head { 52.0 } else if l.roles.is_empty() { 32.0 } else { 50.0 } }
@@ -204,12 +217,13 @@ pub fn State.sorted(s: State) -> Option<Sorted> { if s.place is .List(u) { s.sor
 pub fn State.page(s: State) -> Page {
     let w = s.inner_w()
     match s.place {
-        .Home => Page { hero: s.home_hero(), shelves: [shelf_height(w, x.cards.len(), false) for x in s.home] }
+        .Home => Page { hero: s.home_hero(), shelves: [shelf_height(w, s.home[i].cards.len(), false) for i in s.visible_home()] }
         .Search => {
             if !s.found.trouble.is_empty() { return Page { hero: 420.0 } }
             Page { hero: PAGE_TOP, head: if s.found.songs.is_empty() { 0.0 } else { 58.0 }, rows: s.row_count(), shelves: if s.found.whole { [] } else { [shelf_height(w, x.cards.len(), false) for x in s.found.shelves] } }
         }
         .Equalizer => Page { hero: 664.0 }
+        .Lyrics => Page { hero: s.main_h() }
         // Each line of covers is a block, so that only those in view are made.
         .Shelf { .. } => {
             let (k, size) = cards(w)
@@ -222,16 +236,17 @@ pub fn State.page(s: State) -> Page {
             if s.sees_more() { shelves.push(SEE_H) }
             if s.sees_liked() { shelves.push(LIKED_H) }
             if s.open_list() is .Some(l) { for x in l.shelves { shelves.push(shelf_height(w, x.cards.len(), false)) } }
+            if s.sees_about() { shelves.push(ABOUT_H) }
             Page { hero: s.hero_h(), head: if s.open_list() is .None { 0.0 } else if s.on_artist() { POPULAR_H } else { HEAD }, rows: s.row_count(), shelves }
         }
     }
 }
 
-/// The head of Home: a greeting, and what was heard last in two lines of tiles.
+/// The head of Home: a greeting, filter chips, and what was heard last in two lines of tiles.
 pub fn State.home_hero(s: State) -> f32 {
-    if s.recent.is_empty() { return if s.home.is_empty() { 488.0 } else { 178.0 } }
+    if s.recent.is_empty() { return if s.home.is_empty() { 488.0 } else { 220.0 } }
     let n = std.num.min(s.recent.len(), 2 * s.tiles())
-    160.0 + ((n + s.tiles() - 1) / s.tiles()).to_f32() * 76.0 + 20.0
+    202.0 + ((n + s.tiles() - 1) / s.tiles()).to_f32() * 76.0 + 20.0
 }
 pub fn State.tiles(s: State) -> u64 { if s.inner_w() > 860.0 { 4 } else if s.inner_w() > 620.0 { 3 } else { 2 } }
 

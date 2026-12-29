@@ -43,8 +43,12 @@ struct Desk {
     /// Whether it is still to be found out if this account gets song keys: the songs asked for, how many Spotify refused, and
     /// since when an answer is due.
     trying: bool = false
-    /// The wide pictures of artists.
-    banners: Map<str, str> = Map.new()
+    /// The wide pictures, bios, listeners, and external links of artists.
+    abouts: Map<str, librespot.ArtistAbout> = Map.new()
+    cache_queue: Vec<str> = []
+    cache_done: u64 = 0
+    cache_total: u64 = 0
+    cache_next_ns: u64 = 0
     tried: Vec<str> = []
     refusals: u64 = 0
     try_since: u64 = 0
@@ -247,6 +251,12 @@ priv fn Desk.serve(mut d: Desk, mut s: librespot.Session, inbox: std.sync.Channe
             wake()
             continue
         }
+        if d.cache_queue.len() > 0 && now >= d.cache_next_ns {
+            d.cache_next_ns = now + 2_500_000_000
+            d.cache_one(mut s, news)
+            wake()
+            continue
+        }
         if d.trying {
             d.try_keys(mut s, news)
             if news.len() > 0 { wake() }
@@ -327,11 +337,11 @@ priv fn Desk.run(mut d: Desk, mut s: librespot.Session, e: Errand, deck: std.syn
     match e {
         .Open(uri) => {
             let out: ToPlayer = try { .Opened { uri: uri.clone(), song: s.song(librespot.Uri.parse(uri)?)? } } catch { x => {
-                if x is .KeyRefused && !s.gave_keys() && !d.tried.contains(uri) {
+                if x is .KeyRefused && !s.gave_keys() && !s.key_rate_limited() && !d.tried.contains(uri) {
                     d.tried.push(uri.clone())
                     d.refusals += 1
                 }
-                let refused: Refused = if x is .KeyRefused { if s.gave_keys() { .Now } else { .Account } } else { .No }
+                let refused: Refused = if x is .KeyRefused { if s.gave_keys() || s.key_rate_limited() { .Now } else { .Account } } else { .No }
                 .NotOpened { uri: uri.clone(), why: say_error(x), passing: x.is_passing(), refused }
             } }
             let _ = deck.try_send(out)
@@ -347,6 +357,35 @@ priv fn Desk.run(mut d: Desk, mut s: librespot.Session, e: Errand, deck: std.syn
             } }
             let _ = deck.try_send(out)
         }
+    }
+}
+
+/// Pre-caches one Spotify track's sealed chunks into the local disk cache (`keep.blood`, no keys stored on disk).
+priv fn Desk.cache_one(mut d: Desk, mut s: librespot.Session, news: std.sync.Channel<News>) needs { librespot.World } {
+    let u = (try d.cache_queue.remove(0)).ok() ?? return
+    let parsed = (try librespot.Uri.parse(u)).ok() ?? return
+    let ok = try {
+        let g = s.song(parsed)?
+        for _ in 0u64..18 {
+            if g.is_whole() { break }
+            let ms = g.tend()
+            if ms == 0 { break }
+            g.wait(std.num.min(ms, 60).to_u32())
+        }
+        g.close()
+        true
+    } catch { e => {
+        if e is .KeyRefused {
+            d.cache_queue = []
+            let _ = news.try_send(.Cached { done: d.cache_done, total: d.cache_total, note: "Pre-caching needs direct Spotify keys (unavailable while using Soloist)" })
+            return
+        }
+        passed_over(e)
+        false
+    } }
+    if ok { d.cache_done += 1 }
+    if d.cache_queue.is_empty() || d.cache_done % 5 == 0 {
+        let _ = news.try_send(.Cached { done: d.cache_done, total: d.cache_total, note: "" })
     }
 }
 
@@ -376,7 +415,8 @@ fn best_cover(cs: Vec<librespot.Cover>) -> str {
     let out = ""
     let width: u32 = 0
     for c in cs {
-        if out.is_empty() || width < 300 && c.width > width || c.width >= 300 && c.width < width {
+        // Prefer crisp 640px HD covers instead of downscaled 300px thumbnails.
+        if out.is_empty() || c.width > width {
             out = c.url.clone()
             width = c.width
         }
@@ -519,7 +559,7 @@ priv fn Desk.answer(mut d: Desk, mut s: librespot.Session, a: Ask, news: std.syn
         }
         .Shelf { of, name } => try {
             let a = s.artist(librespot.Uri.parse(of)?)?
-            let us = match name { "Albums" => a.albums, "Singles and EPs" => a.singles, "Appears on" => a.appears_on, _ => return }
+            let us = match name { "Albums" => a.albums, "Singles and EPs" => a.singles, "Compilations" => a.compilations, "Appears on" => a.appears_on, _ => return }
             let cards = Desk.album_cards(mut s, us, 400)
             if !cards.is_empty() { let _ = news.try_send(.Shelf { of: of.clone(), shelf: Shelf { name: name.clone(), cards } }) }
         } catch { e => passed_over(e) }
@@ -568,9 +608,19 @@ priv fn Desk.answer(mut d: Desk, mut s: librespot.Session, a: Ask, news: std.syn
         .Change { ticket, edit, songs } => d.change(mut s, ticket, edit, songs, news)
         .TakeBack { ticket, of } => d.take_back(mut s, ticket, of, news)
         .Kept { clear } => tell_kept(clear, news)
+        .CacheList(uris) => {
+            d.cache_queue = []
+            d.cache_done = 0
+            d.cache_next_ns = 0
+            for u in uris {
+                if u.starts_with("spotify:track:") && d.cache_queue.len() < 10 { d.cache_queue.push(u.clone()) }
+            }
+            d.cache_total = d.cache_queue.len()
+            if d.cache_total == 0 { let _ = news.try_send(.Cached { done: 0, total: 0, note: "No Spotify tracks in this list to cache" }) }
+        }
         .TryKeys => d.trying = true
         .Where { ticket, songs } => d.where = .Some(Search { ticket, songs: songs.clone(), left: [p.uri.text() for p in d.own] })
-        .SignIn | .SignOut | .Folders(_) | .Radio(_) => {}
+        .SignIn | .SignOut | .Folders(_) | .Radio(_) | .Fallback { .. } => {}
     }
 }
 
@@ -727,20 +777,73 @@ priv fn Desk.covers_of(d: Desk, p: librespot.Playlist) -> Option<Vec<str>> {
 /// Home comes in pieces, so that a slow one holds up none of the others.
 priv fn Desk.home(mut d: Desk, mut s: librespot.Session, news: std.sync.Channel<News>) needs { librespot.World } {
     let recent: Vec<Card> = [Card { uri: LIKED, name: "Liked Songs", cover: LIKED }]
+    let recent_artists: Vec<librespot.Uri> = []
     try {
         let us: Vec<librespot.Uri> = []
-        for r in s.recently_played()? { if !(r.uri.kind is .Track | .Episode) && !us.contains(r.uri) && us.len() < 9 { us.push(r.uri) } }
+        for r in s.recently_played()? {
+            if r.uri.kind is .Artist && !recent_artists.contains(r.uri) && recent_artists.len() < 8 { recent_artists.push(r.uri) }
+            if !(r.uri.kind is .Track | .Episode) && !us.contains(r.uri) && us.len() < 9 { us.push(r.uri) }
+        }
         for c in s.cards(us)? { recent.push(card_of(c)) }
     } catch { e => passed_over(e) }
     let shelves: Vec<Shelf> = []
     let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone() })
+    let mixes: Vec<Card> = []
     try {
-        shelves.push(Shelf { name: "Made for you", cards: [card_of(c) for c in s.made_for_you()?] })
+        let mfy = [card_of(c) for c in s.made_for_you()?]
+        for c in mfy {
+            let lo = std.text.lower(c.name)
+            if (lo.contains("mix") || lo.contains("daily") || lo.contains("radio")) && mixes.len() < 12 { mixes.push(c.clone()) }
+        }
+        if !mfy.is_empty() {
+            shelves.push(Shelf { name: "Made for you", cards: mfy })
+            let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone() })
+        }
+    } catch { e => passed_over(e) }
+    if recent.len() > 1 {
+        shelves.push(Shelf { name: "Jump back in", cards: recent.slice(1, recent.len()) })
         let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone() })
+    }
+    try {
+        let saved_a = s.saved(.Artist)?
+        for r in saved_a {
+            if recent_artists.len() >= 10 { break }
+            if (try librespot.Uri.parse(r.uri)).ok() is .Some(u) && !recent_artists.contains(u) { recent_artists.push(u) }
+        }
+    } catch { e => passed_over(e) }
+    if !recent_artists.is_empty() {
+        try {
+            let stations = [Card { uri: "bloodify:radio:${c.uri.text()}", name: "${c.name} Radio", by: "Based on ${c.name}", note: "Station", cover: best_cover(c.covers) } for c in s.cards(recent_artists)?]
+            if !stations.is_empty() {
+                shelves.push(Shelf { name: "Recommended Stations", cards: stations })
+                let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone() })
+            }
+        } catch { e => passed_over(e) }
+    }
+    if !mixes.is_empty() {
+        shelves.push(Shelf { name: "Your top mixes", cards: mixes })
+        let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone() })
+    }
+    try {
+        let rel = [Card { note: if c.note.len() >= 4 { c.note[0..4].clone() } else { "" }, ..card_of(c) } for c in s.new_releases()?]
+        if !rel.is_empty() {
+            shelves.push(Shelf { name: "New releases", cards: rel })
+            let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone() })
+        }
     } catch { e => passed_over(e) }
     try {
-        shelves.push(Shelf { name: "New releases", cards: [Card { note: if c.note.len() >= 4 { c.note[0..4].clone() } else { "" }, ..card_of(c) } for c in s.new_releases()?] })
-        let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone() })
+        let shows: Vec<librespot.Uri> = []
+        for r in s.saved(.Show)? {
+            if shows.len() >= 12 { break }
+            if (try librespot.Uri.parse(r.uri)).ok() is .Some(u) { shows.push(u) }
+        }
+        if !shows.is_empty() {
+            let cards = [card_of(c) for c in s.cards(shows)?]
+            if !cards.is_empty() {
+                shelves.push(Shelf { name: "Shows to try", cards })
+                let _ = news.try_send(.Home { recent: recent.clone(), shelves: shelves.clone() })
+            }
+        }
     } catch { e => passed_over(e) }
 }
 
@@ -813,16 +916,36 @@ priv fn Desk.list(mut d: Desk, mut s: librespot.Session, uri: str, news: std.syn
         .Artist => {
             let a = s.artist(u)?
             let rows = [There { uri: a.popular[i].text() } for i in 0..std.num.min(10, a.popular.len())]
-            let l = List { uri: uri.clone(), name: a.name.clone(), cover: best_cover(a.covers) }
+            let l = List { uri: uri.clone(), name: a.name.clone(), about: a.about.clone(), cover: best_cover(a.covers) }
             let shelves: Vec<Shelf> = []
             d.show(mut s, l.clone(), rows, news)?
-            // One picture an artist, for as long as Bloodify runs.
-            l.banner = d.banners.get_cloned(uri) ?? s.banner(u)
-            if l.banner.is_empty() { l.banner = "none" } else { d.banners.insert(uri.clone(), l.banner.clone()) }
+            // Artist banner, monthly listeners, full biography, and verified external links (cached for the session).
+            let ov = d.abouts.get_cloned(uri) ?? {
+                let got = s.artist_about(u)
+                if d.abouts.len() >= 256 { d.abouts = Map.new() }
+                d.abouts.insert(uri.clone(), got.clone())
+                got
+            }
+            l.banner = if ov.banner.is_empty() { "none" } else { ov.banner.clone() }
+            l.verified = ov.verified
+            l.followers = ov.followers
+            l.world_rank = ov.world_rank
+            l.top_cities = [WebLink { name: city.clone(), url: "${count(n)} listeners" } for (city, n) in ov.top_cities]
+            if !ov.bio.is_empty() { l.about = ov.bio.clone() }
+            if ov.listeners > 0 { l.note = "${count(ov.listeners)} monthly listeners" }
+            l.links = [WebLink { name: n.clone(), url: w.clone() } for (n, w) in ov.links]
+            for (t_uri, plays) in ov.playcounts {
+                if d.songs.get_cloned(t_uri) is .Some(existing) {
+                    d.songs.insert(t_uri.clone(), Song { plays, ..existing })
+                }
+            }
             d.show(mut s, l.clone(), rows, news)?
-            for (name, us) in [("Albums", a.albums), ("Singles and EPs", a.singles), ("Appears on", a.appears_on)] {
+            for (name, us) in [("Albums", a.albums), ("Singles and EPs", a.singles), ("Compilations", a.compilations), ("Appears on", a.appears_on)] {
                 let cards = Desk.album_cards(mut s, us, ON_PAGE)
                 if !cards.is_empty() { shelves.push(Shelf { name: name.clone(), cards }) }
+            }
+            if !ov.discovered_on.is_empty() {
+                shelves.push(Shelf { name: "Discovered on", cards: [card_of(c) for c in ov.discovered_on] })
             }
             let like = try { [card_of(c) for c in s.related(u)?] } catch { e => {
                 passed_over(e)

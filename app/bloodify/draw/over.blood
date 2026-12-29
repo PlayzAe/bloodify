@@ -3,10 +3,11 @@ namespace bloodify
 
 const MENU_W: f32 = 262.0
 
-/// Behind anything that waits for an answer: a press there takes it away.
+/// Behind anything that waits for an answer: a press, right click or scroll there takes it away.
 fn draw_behind(mut v: ui.View<Msg>, dark: f32) {
     v.col("behind", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, bg: .Some(ink(0x050304, dark)) }) }) { v =>
         unseen(mut v, "b", "Close", ui.Style { bg: .Some(ui.Color.clear()) }, .Close)
+        v.on_input { move e => match e.kind { .Down { .. } | .Wheel { .. } => .Send(.Close), _ => .Pass } }
         // The window's own keys rest behind this.
         v.key(.Escape, ui.Mods {}, .Close)
     }
@@ -144,9 +145,13 @@ fn big_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: (move 
     v.on_key(.Escape, ui.Mods {}, .Close)
 }
 
-fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
+fn draw_dialog(mut v: ui.View<Msg>, look: Look, s: State, d: Dialog) {
     if d is .Credits {
         draw_credits(mut v, s)
+        return
+    }
+    if d is .ArtistAbout(uri) {
+        draw_artist_about_modal(mut v, look, s, uri)
         return
     }
     if d is .Keys {
@@ -155,10 +160,10 @@ fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
     }
     draw_behind(mut v, 0.72)
     let w: f32 = 420.0
-    let h: f32 = match d { .Make { .. } => 190.0, .Words { .. } => 244.0, .Delete { .. } => 180.0, .Keys | .Credits => 0.0 }
+    let h: f32 = match d { .Make { .. } => 190.0, .Words { .. } => 244.0, .Delete { .. } => 180.0, .Keys | .Credits | .ArtistAbout(_) => 0.0 }
     float(mut v, "dialog", (s.w - w) * 0.5, (s.h - h) * 0.4, w, h) { v =>
         v.col("in", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(24.0) }) { v =>
-            let (title, ok): (str, str) = match d { .Make { .. } => ("New playlist", "Create"), .Words { .. } => ("Edit details", "Save"), .Delete { name, .. } => ("Delete $name?", "Delete"), .Keys | .Credits => ("", "") }
+            let (title, ok): (str, str) = match d { .Make { .. } => ("New playlist", "Create"), .Words { .. } => ("Edit details", "Save"), .Delete { name, .. } => ("Delete $name?", "Delete"), .Keys | .Credits | .ArtistAbout(_) => ("", "") }
             line(mut v, "t", title, .Fill, type_of(21.0, BOLD, TEXT))
             v.describe_heading()
             match d {
@@ -168,11 +173,84 @@ fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
                     big_field(mut v, "about", "A few words about it", about) { move t => .DialogAbout(t) }
                 }
                 .Delete { .. } => v.text("a", "It leaves your library. Undo brings it back.", v.style(type_of(14.5, REGULAR, DIM)))
-                .Keys | .Credits => {}
+                .Keys | .Credits | .ArtistAbout(_) => {}
             }
             v.row("deeds", ui.Box { h: .Fill, gap: 10.0, align: .End, justify: .End }) { v =>
                 pill(mut v, "no", "Cancel", "", false, .Close)
                 pill(mut v, "yes", ok, "", true, .DialogOk)
+            }
+        }
+    }
+}
+
+/// Spotify-style Artist About modal: artist photo, world rank, followers, monthly listeners, top cities, clickable social links, and full biography.
+fn draw_artist_about_modal(mut v: ui.View<Msg>, look: Look, s: State, uri: str) {
+    draw_behind(mut v, 0.78)
+    let w = std.f32.min(760.0, s.w - 48.0)
+    let h = std.f32.min(620.0, s.h - 64.0)
+    float(mut v, "about_modal", (s.w - w) * 0.5, std.f32.max((s.h - h) * 0.45, 16.0), w, h) { v =>
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 16.0 }) { v =>
+            let .Some(l) = s.lib.list(uri) else {
+                v.row("head", ui.Box { h: px(36.0), align: .Center }) { v =>
+                    line(mut v, "t", "About the artist", .Fill, type_of(20.0, BOLD, TEXT))
+                    icon(mut v, s.way(), "x", "xmark", "Close", 32.0, 12.0, DIM, .Close)
+                }
+                v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => spinner(mut v, "s", 40.0, ink(BLOOD)) }
+                return
+            }
+            v.row("head", ui.Box { h: px(56.0), gap: 14.0, align: .Center }) { v =>
+                if !l.cover.is_empty() { cover(mut v, look, "c", l.cover, l.name, 52.0, 26.0) }
+                v.col("w", ui.Box { gap: 2.0 }) { v =>
+                    v.row("n", ui.Box { gap: 8.0, align: .Center }) { v =>
+                        line(mut v, "t", l.name, .Hug, type_of(22.0, BOLD, 0xffffff))
+                        if l.verified { symbol(mut v, s.way(), "v", "checkmark.seal.fill", 18.0, 15.0, 2, ink(0x3d91f4)) }
+                    }
+                    if l.world_rank > 0 { line(mut v, "r", "#${l.world_rank} in the world", .Fill, type_of(13.5, HALF, 0x3d91f4)) }
+                }
+                v.space()
+                icon(mut v, s.way(), "x", "xmark", "Close", 32.0, 12.0, DIM, .Close)
+            }
+            v.scroll("body", ui.Box { h: .Fill, gap: 16.0 }) { v =>
+                v.row("cols", ui.Box { gap: 28.0, align: .Start }) { v =>
+                    v.col("stats", ui.Box { w: px(220.0), gap: 14.0 }) { v =>
+                        if l.followers > 0 {
+                            v.col("fol", ui.Box { gap: 2.0 }) { v =>
+                                line(mut v, "n", count(l.followers), .Fill, type_of(26.0, BOLD, 0xffffff))
+                                line(mut v, "l", "Followers", .Fill, type_of(13.0, REGULAR, DIM))
+                            }
+                        }
+                        if !l.note.is_empty() {
+                            v.col("lis", ui.Box { gap: 2.0 }) { v =>
+                                line(mut v, "n", l.note.replace(" monthly listeners", ""), .Fill, type_of(26.0, BOLD, 0xffffff))
+                                line(mut v, "l", "Monthly Listeners", .Fill, type_of(13.0, REGULAR, DIM))
+                            }
+                        }
+                        for i in 0..l.top_cities.len() {
+                            v.col_at("city", i, ui.Box { gap: 1.0 }) { v =>
+                                line(mut v, "c", l.top_cities[i].name, .Fill, type_of(14.0, HALF, TEXT))
+                                line(mut v, "v", l.top_cities[i].url, .Fill, type_of(12.5, REGULAR, DIM))
+                            }
+                        }
+                        if !l.links.is_empty() {
+                            v.spacer("sg", .Fill, px(4.0))
+                            for i in 0..l.links.len() {
+                                v.row_at("lnk", i, ui.Box { h: px(32.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.08)) }) }) { v =>
+                                    v.on_click(.OpenLink(l.links[i].url.clone()))
+                                    symbol(mut v, s.way(), "i", "link", 16.0, 12.0, 2, ink(DIM))
+                                    line(mut v, "t", link_label(l.links[i].name), .Fill, type_of(14.0, HALF, TEXT))
+                                }
+                            }
+                        }
+                    }
+                    v.col("bio", ui.Box { gap: 10.0 }) { v =>
+                        let text = if l.about.is_empty() { "No artist biography available from Spotify." } else { l.about.clone() }
+                        let paras = text.split("\n")
+                        for i in 0..paras.len() {
+                            let p = paras[i].trim()
+                            if !p.is_empty() { v.item_styled(i, p, v.style(type_of(14.5, REGULAR, 0xd8cfd0))) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -299,7 +377,7 @@ fn draw_halt(mut v: ui.View<Msg>, s: State, h: Halt) {
 }
 
 fn draw_toasts(mut v: ui.View<Msg>, s: State) {
-    if s.toasts.is_empty() { return }
+    if s.toasts.is_empty() || (s.halt is .Some(_)) { return }
     let t = s.toasts[s.toasts.len() - 1]
     let wide = v.measure_text(t.text, ui.Font.sized(14.5, MEDIUM))
     let w = std.f32.min(wide + (if t.undo { 116.0 } else { 44.0 }), 640.0)

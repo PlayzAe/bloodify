@@ -152,6 +152,21 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.sift()
         }
         .Kept(bytes) => s.kept = .Some(bytes)
+        .Cached { done, total, note } => {
+            if !note.is_empty() { s.say(note, .Grave, mut cmds) }
+            else if done >= total && total > 0 { s.say("Pre-cached $done/$total songs to disk for instant playback", .Plain, mut cmds) }
+            else if total > 0 { s.say("Pre-caching songs: $done / $total…", .Plain, mut cmds) }
+        }
+        .FallbackReady { ticket, path, source } => if ticket == s.playing {
+            s.halt = .None
+            s.play.trouble = ""
+            s.play.loading = true
+            s.orders.push(.Play { ticket, uri: "file:$path", from_ms: 0, paused: false })
+            s.say("Fallback stream ($source) — open Bloodify Settings (Ctrl+,) for Spotify's player", .Plain, mut cmds)
+        }
+        .FallbackFailed { ticket, why } => if ticket == s.playing {
+            s.stand_still(.Now, why)
+        }
         .Where { ticket, lists, done } => if s.adder is .Some(open) && open.ticket == ticket {
             let a = open.clone()
             // What was ticked meanwhile is newer than what is told.
@@ -174,6 +189,37 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
 
 priv fn State.list_here(mut s: State, uri: str, mut cmds: ui.Cmds<Msg>) {
     if s.place.key() == uri { s.sift() }
+    if !s.smart_radio.is_empty() && s.smart_radio == uri {
+        s.smart_radio = ""
+        if s.queue.smart && s.lib.list(uri) is .Some(l) {
+            s.queue.inject_smart([r.song for r in l.rows if !s.song_blocked(r.song)])
+            s.prepare()
+        }
+    }
+    if !s.dj_radio.is_empty() && s.dj_radio == uri {
+        s.dj_radio = ""
+        if s.dj_on && s.queue.from == "bloodify:dj" && s.lib.list(uri) is .Some(l) {
+            let have: Set<u32> = Set.new()
+            for x in s.queue.context { have.insert(x) }
+            let fresh = [r.song for r in l.rows if !have.contains(r.song) && !s.song_blocked(r.song)]
+            if !fresh.is_empty() {
+                s.queue.lengthen(fresh)
+                s.prepare()
+            }
+        }
+    }
+    if !s.autoplay_radio.is_empty() && s.autoplay_radio == uri {
+        s.autoplay_radio = ""
+        if s.autoplay && s.lib.list(uri) is .Some(l) && l.rows.len() > 0 {
+            let songs = [r.song for r in l.rows if !s.song_blocked(r.song)]
+            if !songs.is_empty() {
+                s.dj_on = false
+                s.dj_radio = ""
+                s.queue.start(uri.clone(), "Autoplay Radio", songs, .None)
+                if s.queue.now is .Some(e) { s.start(e, mut cmds) }
+            }
+        }
+    }
     if s.when_here is .Some((u, mixed)) && u == uri && (if s.lib.list(uri) is .Some(l) { l.rows.len() > 0 && (l.rows.len() >= l.total || !s.sorts.contains(uri)) } else { false }) {
         s.when_here = .None
         on(mut s, .PlayList { uri: uri.clone(), mixed }, mut cmds)
@@ -213,11 +259,20 @@ pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
         }
         .Followed(k) => {
             // The next song has begun by itself. Should the queue have changed in that very moment, the right one is started.
-            if k != s.playing && !(if s.ready is .Some((r, _)) { r == k } else { false }) { s.skip(false, mut cmds) } else if s.ready is .Some((ticket, _)) && ticket == k {
+            if s.sleep_end_track {
+                s.sleep_end_track = false
+                s.play.on = false
+                s.orders.push(.Pause)
+                s.say("Sleep timer paused at end of track", .Plain, mut cmds)
+            } else if k != s.playing && !(if s.ready is .Some((r, _)) { r == k } else { false }) { s.skip(false, mut cmds) } else if s.ready is .Some((ticket, _)) && ticket == k {
                 let .Some(e) = s.queue.next(false) else { return }
                 s.playing = k
                 s.ready = .None
                 s.play = Play { song: .Some(e.song), on: s.play.on }
+                s.loop_a_ms = .None
+                s.loop_b_ms = .None
+                s.record_play(e.song)
+                s.dj_vibe_check(e.song, mut cmds)
                 s.want_words()
                 s.prepare()
             }
@@ -227,6 +282,7 @@ pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
         .Failed { ticket, .. } if ticket == 0 => {}
         .Failed { ticket, why, passing, refused } => {
             if ticket == s.playing {
+                if refused != .No && s.try_auto_fallback(mut cmds) { return }
                 s.play.loading = false
                 // The network, or no key for this account: the song stays, and Play tries again.
                 if passing || refused != .No { s.stand_still(refused, why) } else {
@@ -254,4 +310,44 @@ pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
             s.play.loading = is
         }
     }
+}
+
+/// Instant (< 1ms) automatic failover chain on `KeyRefused`:
+/// Tier 1b: Local library exact-title match -> Tier 3: Soloist auto-switch -> Tier 4: Multi-mirror iTunes/Deezer fallback.
+priv fn State.try_auto_fallback(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
+    let .Some(song_id) = s.play.song else { return false }
+    let song = s.lib.songs.get(song_id).to_owned()
+    if song.is_local() { return false }
+    // Tier 1b (< 1ms): Matching local file in On This PC.
+    let want_name = std.text.lower(song.name.trim())
+    let want_by = std.text.lower(song.by.trim())
+    if !want_name.is_empty() && s.lib.list(LOCAL) is .Some(loc) {
+        for r in loc.rows {
+            let c = s.lib.songs.get(r.song)
+            if std.text.lower(c.name.trim()) == want_name && (want_by.is_empty() || std.text.lower(c.by.trim()).contains(want_by) || want_by.contains(std.text.lower(c.by.trim()))) {
+                s.halt = .None
+                s.play.loading = true
+                s.orders.push(.Play { ticket: s.playing, uri: c.uri.clone(), from_ms: 0, paused: false })
+                s.say("Auto-fallback: playing local copy from On This PC", .Plain, mut cmds)
+                return true
+            }
+        }
+    }
+    // Tier 3 (< 1ms): Auto-enable Spotify's player (Soloist) if already configured.
+    if s.solo.done && !s.solo.on {
+        s.solo.on = true
+        s.halt = .None
+        s.play.loading = true
+        if s.queue.now is .Some(e) { s.start(e, mut cmds) }
+        s.say("Auto-switched to Spotify's player (Soloist)", .Plain, mut cmds)
+        return true
+    }
+    // Tier 4 (< 1ms dispatch -> iTunes/Deezer/Disk cache): Multi-mirror fallback stream.
+    if !s.offline && !s.force_offline && !song.name.is_empty() {
+        s.halt = .None
+        s.play.loading = true
+        s.asks.push(.Fallback { ticket: s.playing, title: song.name, artist: song.by })
+        return true
+    }
+    false
 }

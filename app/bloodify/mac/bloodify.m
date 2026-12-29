@@ -844,5 +844,9 @@ double bl_cpu(void) {
 }
 // Memory that was freed but kept for later goes back to macOS.
 void bl_give_back(void) { malloc_zone_pressure_relief(NULL, 0); }
+void bl_private(int32_t on) { (void)on; }
+void bl_speak(const uint8_t *s, uint64_t n) { (void)s; (void)n; }
+void bl_exclusive(int32_t on) { (void)on; }
+void bl_miniplayer(void) {}
 // Everything is saved: the threads that wait for the network need not be waited for.
 void bl_leave(void) { [g_window saveFrameUsingName:@"Bloodify"]; [NSUserDefaults.standardUserDefaults synchronize]; _exit(0); }

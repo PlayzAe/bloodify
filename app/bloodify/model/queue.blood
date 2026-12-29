@@ -6,7 +6,7 @@ pub enum Repeat { Off, All, One }
 
 /// A song in line. `key` stays when it moves; `place` is its row in the list it came from.
 @derive(Copy, Eq, Show, bind.Pack)
-pub struct Entry { pub key: u64, pub song: u32, pub place: u64 = 0, pub mine: bool = false }
+pub struct Entry { pub key: u64, pub song: u32, pub place: u64 = 0, pub mine: bool = false, pub smart: bool = false }
 
 pub struct Queue {
     pub now: Option<Entry> = .None
@@ -21,6 +21,7 @@ pub struct Queue {
     /// The row it was started at.
     pub begun: u64 = 0
     pub shuffle: bool = false
+    pub smart: bool = false
     pub repeat: Repeat = .Off
     pub key: u64 = 1
     pub seed: u64 = 1
@@ -52,6 +53,21 @@ priv fn Queue.mix(mut q: Queue, mut xs: Vec<Entry>) {
         let j = q.dice(i)
         i -= 1
         xs.swap(i, j)
+    }
+    // Fewer-repeats bias: push songs heard in the last 12 plays toward the back half.
+    if xs.len() >= 6 && q.past.len() > 0 {
+        let recent_start = if q.past.len() > 12 { q.past.len() - 12 } else { 0 }
+        let half = xs.len() / 2
+        let back = xs.len() - 1
+        for k in 0..half {
+            let s = xs[k].song
+            let heard = false
+            for p in recent_start..q.past.len() { if q.past[p].song == s { heard = true; break } }
+            if heard && back > k {
+                xs.swap(k, back)
+                back -= 1
+            }
+        }
     }
 }
 
@@ -252,9 +268,51 @@ pub fn Queue.move_to(mut q: Queue, keys: Vec<u64>, to: Option<u64>) {
 }
 
 pub fn Queue.set_shuffle(mut q: Queue, on: bool) {
+    if !on { q.smart = false }
     if q.shuffle == on { return }
     q.shuffle = on
     q.deal()
+}
+
+/// Drops non-destructive Smart Shuffle recommendations from `rest`.
+pub fn Queue.drop_smart(mut q: Queue) {
+    q.smart = false
+    q.rest.retain { e => !e.smart }
+}
+
+/// Interleaves Smart Shuffle recommendations every 3rd slot in `rest` without editing `context`.
+pub fn Queue.inject_smart(mut q: Queue, songs: Vec<u32>) {
+    q.rest.retain { e => !e.smart }
+    if !q.smart || songs.is_empty() { return }
+    let have: Set<u32> = Set.new()
+    if q.now is .Some(n) { have.insert(n.song) }
+    for s in q.context { have.insert(s) }
+    for e in q.rest { have.insert(e.song) }
+    let picks: Vec<u32> = []
+    for s in songs {
+        if !have.contains(s) {
+            have.insert(s)
+            picks.push(s)
+            if picks.len() >= 15 { break }
+        }
+    }
+    if picks.is_empty() { return }
+    let out: Vec<Entry> = []
+    let pi: u64 = 0
+    for i in 0..q.rest.len() {
+        out.push(q.rest[i])
+        if (i + 1) % 3 == 0 && pi < picks.len() {
+            q.key += 1
+            out.push(Entry { key: q.key, song: picks[pi], place: NOWHERE, mine: false, smart: true })
+            pi += 1
+        }
+    }
+    while pi < picks.len() && out.len() < 3 {
+        q.key += 1
+        out.push(Entry { key: q.key, song: picks[pi], place: NOWHERE, mine: false, smart: true })
+        pi += 1
+    }
+    q.rest = out
 }
 
 pub fn Queue.clear(mut q: Queue) { q.mine = [] }

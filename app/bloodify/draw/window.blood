@@ -14,20 +14,23 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
                 v.row("up", ui.Box { h: px(s.h - BAR_H) }) { v =>
                     let all = stamp(s.window_stamp(look))
                     let again = s.replays()
-                    if !again { draw_sidebar(mut v, look, s) } else if v.begin_memo("side", stamp([all, 1, bits(s.side_scroll)])) is .Some(g) {
-                        draw_sidebar(mut v, look, s)
+                    // Native VSync-locked Blood UI springs for all three scrollable panes (0% CPU once settled).
+                    let side_off = std.f32.clamp(v.spring("side_scroll", s.side_scroll, ui.motion.SWIFT), 0.0, s.side_most())
+                    let page_off = std.f32.clamp(v.spring("page_${s.place.key()}", std.f32.min(s.off(), s.most()), ui.motion.SWIFT), 0.0, s.most())
+                    let right_off = std.f32.clamp(v.spring("right_scroll", std.f32.min(s.right_scroll, s.line_most()), ui.motion.SWIFT), 0.0, s.line_most())
+                    if !again { draw_sidebar(mut v, look, s, side_off) } else if v.begin_memo("side", stamp([all, 1, bits(side_off)])) is .Some(g) {
+                        draw_sidebar(mut v, look, s, side_off)
                         v.end_memo(move g)
                     }
                     // While it rolls the page is replayed row by row, inside.
-                    if s.right_alone() {} else if !again || s.rolling || s.open_list() is .None && (s.place is .List(_)) { draw_main(mut v, look, s) } else if v.begin_memo("main", stamp([all, 2, bits(s.off())])) is .Some(g) {
-                        draw_main(mut v, look, s)
+                    if s.right_alone() {} else if !again || s.rolling || s.open_list() is .None && (s.place is .List(_)) { draw_main(mut v, look, s, page_off) } else if v.begin_memo("main", stamp([all, 2, bits(page_off)])) is .Some(g) {
+                        draw_main(mut v, look, s, page_off)
                         v.end_memo(move g)
                     }
-                    // The lyrics glide by themselves.
-                    if !again || (s.right is .Lyrics) || (s.words is .Loading) { draw_right(mut v, look, s) } else {
-                        let verse = if s.words is .Timed(vs) { verse_at(vs, s.play.at_ms) ?? 0 } else { 0 }
-                        if v.begin_memo("right", stamp([all, 3, bits(s.right_scroll), if s.right is .Now { verse } else { 0 }])) is .Some(g) {
-                            draw_right(mut v, look, s)
+                    // The lyrics glide by themselves; Now Playing uses native `v.scroll`.
+                    if !again || (s.right is .Lyrics | .Now) || (s.words is .Loading) { draw_right(mut v, look, s, right_off) } else {
+                        if v.begin_memo("right", stamp([all, 3, bits(right_off)])) is .Some(g) {
+                            draw_right(mut v, look, s, right_off)
                             v.end_memo(move g)
                         }
                     }
@@ -45,7 +48,7 @@ pub fn draw(mut v: ui.View<Msg>, look: Look, s: State) {
         if s.adder is .Some(a) { draw_adder(mut v, look, s, a) }
         if s.palette is .Some(p) { draw_palette(mut v, look, s, p) }
         if s.solo.open { draw_solo(mut v, look, s) }
-        if s.dialog is .Some(d) { draw_dialog(mut v, s, d) }
+        if s.dialog is .Some(d) { draw_dialog(mut v, look, s, d) }
         if s.halt is .Some(h) { draw_halt(mut v, s, h) }
         draw_toasts(mut v, s)
         if s.drag is .Some(d) && d.live { draw_dragged(mut v, s, d) }

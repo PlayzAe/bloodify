@@ -138,30 +138,61 @@ static bool set_volume(struct sm_tap *t, float volume) {
 // ---- hearing it. From the Windows SDK 10.0.20348 on this stands in audioclientactivationparams.h.
 
 typedef struct { int kind; struct { DWORD pid; int mode; } loopback; } Wanted; // kind 1: process loopback; mode 0: with those below it
-typedef struct { IActivateAudioInterfaceCompletionHandler face; HANDLE done; } Waiter;
+typedef struct { IActivateAudioInterfaceCompletionHandler face; LONG refs; HANDLE done; } Waiter;
 
 static HRESULT STDMETHODCALLTYPE waiter_ask(IActivateAudioInterfaceCompletionHandler *h, REFIID id, void **out) {
     bool ours = IsEqualGUID(id, &IID_IUnknown) || IsEqualGUID(id, &id_done) || IsEqualGUID(id, &id_agile);
     *out = ours ? h : NULL;
+    if (ours) h->lpVtbl->AddRef(h);
     return ours ? S_OK : E_NOINTERFACE;
 }
-// It lives on the stack of the one who waits for it.
-static ULONG STDMETHODCALLTYPE waiter_count(IActivateAudioInterfaceCompletionHandler *h) { (void)h; return 1; }
+static ULONG STDMETHODCALLTYPE waiter_addref(IActivateAudioInterfaceCompletionHandler *h) {
+    return (ULONG)InterlockedIncrement(&((Waiter *)h)->refs);
+}
+static ULONG STDMETHODCALLTYPE waiter_release(IActivateAudioInterfaceCompletionHandler *h) {
+    Waiter *w = (Waiter *)h;
+    LONG left = InterlockedDecrement(&w->refs);
+    if (left == 0) {
+        if (w->done) CloseHandle(w->done);
+        free(w);
+    }
+    return (ULONG)left;
+}
 static HRESULT STDMETHODCALLTYPE waiter_done(IActivateAudioInterfaceCompletionHandler *h, IActivateAudioInterfaceAsyncOperation *o) { (void)o; SetEvent(((Waiter *)h)->done); return S_OK; }
-static IActivateAudioInterfaceCompletionHandlerVtbl waiter_table = {waiter_ask, waiter_count, waiter_count, waiter_done};
+static IActivateAudioInterfaceCompletionHandlerVtbl waiter_table = {waiter_ask, waiter_addref, waiter_release, waiter_done};
+
+static bool supports_process_loopback(void) {
+    static _Atomic int32_t cached = -1;
+    int32_t v = atomic_load_explicit(&cached, memory_order_relaxed);
+    if (v >= 0) return v != 0;
+    LONG(WINAPI *ask)(OSVERSIONINFOW *) = (void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion");
+    OSVERSIONINFOW info = { .dwOSVersionInfoSize = sizeof info };
+    bool ok = !ask || (ask(&info) == 0 && (info.dwMajorVersion > 10 || (info.dwMajorVersion == 10 && info.dwBuildNumber >= 20348)));
+    atomic_store_explicit(&cached, ok ? 1 : 0, memory_order_relaxed);
+    return ok;
+}
 
 static HRESULT open_capture(struct sm_tap *t) {
+    if (!supports_process_loopback()) return E_NOTIMPL;
     Wanted w = {1, {t->pid, 0}};
     PROPVARIANT p = {.vt = VT_BLOB, .blob = {sizeof w, (BYTE *)&w}};
-    Waiter waiter = {{&waiter_table}, CreateEventW(NULL, FALSE, FALSE, NULL)};
+    Waiter *waiter = calloc(1, sizeof *waiter);
+    if (!waiter) return E_OUTOFMEMORY;
+    waiter->face.lpVtbl = &waiter_table;
+    waiter->refs = 1;
+    waiter->done = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!waiter->done) { free(waiter); return HRESULT_FROM_WIN32(GetLastError()); }
     IActivateAudioInterfaceAsyncOperation *o = NULL;
     IUnknown *made = NULL;
-    HRESULT e = ActivateAudioInterfaceAsync(L"VAD\\Process_Loopback", &id_client, &p, &waiter.face, &o), how = E_FAIL;
-    if (SUCCEEDED(e)) WaitForSingleObject(waiter.done, INFINITE);
+    HRESULT e = ActivateAudioInterfaceAsync(L"VAD\\Process_Loopback", &id_client, &p, &waiter->face, &o), how = E_FAIL;
+    if (SUCCEEDED(e)) {
+        DWORD wr = WaitForSingleObject(waiter->done, 5000);
+        if (wr != WAIT_OBJECT_0) e = HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+    }
     if (SUCCEEDED(e)) e = o->lpVtbl->GetActivateResult(o, &how, &made);
     if (SUCCEEDED(e)) e = how;
     LET_GO(o);
-    CloseHandle(waiter.done);
+    waiter->face.lpVtbl->Release(&waiter->face);
     if (SUCCEEDED(e)) e = made->lpVtbl->QueryInterface(made, &id_client, (void **)&t->client);
     LET_GO(made);
     WAVEFORMATEX f = {.wFormatTag = WAVE_FORMAT_IEEE_FLOAT, .nChannels = 2, .nSamplesPerSec = RATE, .nAvgBytesPerSec = RATE * 8, .nBlockAlign = 8, .wBitsPerSample = 32};
@@ -216,7 +247,8 @@ static DWORD WINAPI run(void *arg) {
         t->error = FAILED(e) ? e : 0;
         if (FAILED(e)) {
             close_capture(t);
-            WaitForSingleObject(t->wake, 1000); // not over and over
+            // Pre-20348 Windows 10 does not support process loopback: sleep cleanly until closed.
+            WaitForSingleObject(t->wake, (e == E_NOTIMPL || e == E_NOINTERFACE) ? INFINITE : 1000);
             continue;
         }
         // It gets its place in the mixer only when it plays, and another one on another output. That is heard here too, so

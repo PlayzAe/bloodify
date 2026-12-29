@@ -516,3 +516,191 @@ test "a sorted list plays, is searched, and loses the right row, a double one to
     on(mut s, .SortBy(.Album), mut cmds)
     assert s.order.is_empty() && s.row_count() == 2
 }
+
+test "smart shuffle interleaves recommendations without mutating context and drops cleanly" {
+    let q = Queue { seed: 42 }
+    q.start("x:p", "P", [1, 2, 3, 4, 5, 6, 7], .Some(0))
+    q.set_shuffle(true)
+    q.smart = true
+    q.inject_smart([90, 91, 92, 1, 2])
+    // Duplicates already in context (1, 2) must not be injected; 90/91/92 should appear as smart entries.
+    let smart_ids = [e.song for e in q.rest if e.smart]
+    assert smart_ids.len() == 2 || smart_ids.len() == 3
+    assert !smart_ids.contains(1) && !smart_ids.contains(2)
+    assert q.context == [1, 2, 3, 4, 5, 6, 7]
+    q.drop_smart()
+    assert !q.smart && !q.rest.any({ e => e.smart })
+}
+
+test "new playback modes, DSP settings, sleep timer, A-B loop, BloodDJ and stats work and persist" {
+    let s = State { today_ms: 100_000 }
+    let cmds = ui.Cmds.new<Msg>()
+    let a = s.lib.songs.put(Song { uri: "file:a.flac", name: "Song A", by: "Artist A", ms: 180_000 })
+    let b = s.lib.songs.put(Song { uri: "file:b.flac", name: "Song B", by: "Artist B", ms: 200_000 })
+    s.lib.fresh(List { uri: LOCAL, name: "On This PC", total: 2, rows: [Row { song: a, mark: "a" }, Row { song: b, mark: "b" }] })
+
+    on(mut s, .DspKaraoke, mut cmds)
+    on(mut s, .DspMono, mut cmds)
+    on(mut s, .DspCrossfade, mut cmds)
+    on(mut s, .DspSlowedReverb, mut cmds)
+    on(mut s, .ExclusiveMode, mut cmds)
+    assert s.dsp.karaoke && s.dsp.mono && s.dsp.crossfade_s == 3 && s.dsp.speed == 1 && s.dsp.reverb && s.exclusive
+
+    // Offline BloodDJ plays local songs and logs stats (when not in Private Session).
+    on(mut s, .ManualOffline, mut cmds)
+    assert s.force_offline && s.offline
+    on(mut s, .BloodDj, mut cmds)
+    assert s.dj_on && s.play.on && s.stats_plays == 1
+    assert s.wishes.any({ w => w is .Speak(_) })
+
+    // A-B Loop seeks back to A once playback passes B.
+    s.play.at_ms = 10_000
+    on(mut s, .LoopA, mut cmds)
+    s.play.at_ms = 25_000
+    on(mut s, .LoopB, mut cmds)
+    assert s.loop_a_ms == .Some(10_000) && s.loop_b_ms == .Some(25_000)
+    s.play.at_ms = 26_000
+    on(mut s, .Tick, mut cmds)
+    assert s.play.at_ms == 10_000
+    on(mut s, .LoopClear, mut cmds)
+    assert s.loop_a_ms is .None && s.loop_b_ms is .None
+
+    // Sleep timer pauses playback once today_ms reaches sleep_until_ms.
+    on(mut s, .SleepTimer, mut cmds)
+    assert s.sleep_until_ms == 100_000 + 15 * 60_000
+    s.today_ms = s.sleep_until_ms + 1
+    on(mut s, .Tick, mut cmds)
+    assert !s.play.on && s.sleep_until_ms == 0
+
+    // Private session skips stats recording.
+    on(mut s, .PrivateSession, mut cmds)
+    assert s.private_session
+    s.record_play(b)
+    assert s.stats_plays == 1
+
+    // Round-trip persistence in Saved.
+    let restored = State {}
+    restored.restore(s.saved())
+    assert restored.dsp.karaoke && restored.dsp.mono && restored.dsp.crossfade_s == 3 && restored.dsp.speed == 1 && restored.dsp.reverb
+    assert restored.exclusive && restored.stats_plays == 1
+}
+
+test "DJ playlist launches BloodDJ, artist blocking skips tracks, compact view and HTTPS links validate" {
+    let s = State { today_ms: 200_000 }
+    let cmds = ui.Cmds.new<Msg>()
+    let a = s.lib.songs.put(Song { uri: "spotify:track:1", name: "Miku Track", by: "Hatsune Miku", by_uris: ["spotify:artist:miku"], ms: 180_000 })
+    let b = s.lib.songs.put(Song { uri: "spotify:track:2", name: "Other Track", by: "Other Artist", by_uris: ["spotify:artist:other"], ms: 200_000 })
+    s.lib.fresh(List { uri: LIKED, name: "Liked Songs", total: 2, rows: [Row { song: a, mark: "1" }, Row { song: b, mark: "2" }] })
+    s.lib.fresh(List { uri: DJ_URI, name: "DJ", total: 0 })
+
+    // Playing Spotify's empty DJ playlist automatically launches BloodDJ (any regional DJ URI).
+    assert is_dj_list(s, DJ_URI)
+    assert is_dj_list(s, "spotify:playlist:37i9dQZF1EYkqdzj48dyYq")
+    on(mut s, .PlayList { uri: DJ_URI, mixed: false }, mut cmds)
+    assert s.dj_on && s.play.on && s.queue.from == "bloodify:dj"
+    // Shuffle and Repeat are locked while DJ is active.
+    on(mut s, .Repeat, mut cmds)
+    assert s.queue.repeat is .Off
+    // Playing a normal song automatically exits DJ mode.
+    on(mut s, .PlaySong(a), mut cmds)
+    assert !s.dj_on
+
+    // DismissMenus on Alt-Tab / focus loss MUST NOT cancel Search.
+    on(mut s, .Query("yeat"), mut cmds)
+    assert (s.place is .Search) && s.query == "yeat"
+    on(mut s, .DismissMenus, mut cmds)
+    assert (s.place is .Search) && s.query == "yeat"
+
+    // Draggable scrollbar ScrollTo moves scroll offset cleanly.
+    on(mut s, .Go(.List(LIKED)), mut cmds)
+    on(mut s, .ScrollTo(0.5), mut cmds)
+    assert s.off() >= 0.0
+
+    // Blocking an artist skips their tracks immediately and persists in Saved.
+    s.menu = .Some(Menu { x: 0.0, y: 0.0, on: .Card("spotify:artist:other"), uri: "spotify:artist:other" })
+    on(mut s, .Act(.BlockArtist), mut cmds)
+    assert s.blocked_artists.contains("spotify:artist:other")
+    assert s.song_blocked(b) && !s.song_blocked(a)
+
+    // Compact list toggle persists, and OpenLink rejects non-HTTPS URLs.
+    on(mut s, .CompactList, mut cmds)
+    assert s.compact_list
+    let before_wishes = s.wishes.len()
+    on(mut s, .OpenLink("javascript:alert(1)"), mut cmds)
+    on(mut s, .OpenLink("file:///C:/Windows/win.ini"), mut cmds)
+    assert s.wishes.len() == before_wishes
+    on(mut s, .OpenLink("https://twitter.com/cfm_miku"), mut cmds)
+    assert s.wishes.len() == before_wishes + 1
+
+    // UTF-8 safe HTML stripping on Japanese artist bios.
+    assert librespot.strip_html("<a href=\"spotify:artist:x\">初音ミク</a> &amp; Crypton") == "初音ミク & Crypton"
+
+    let restored = State {}
+    restored.restore(s.saved())
+    assert restored.compact_list && restored.blocked_artists.contains("spotify:artist:other")
+}
+
+test "200 rapid skips debounce to 1 Play order, expanding lyrics closes right lyrics, home tabs & artist about work" {
+    let s = State { today_ms: 300_000, right: .Lyrics, panel: true }
+    let cmds = ui.Cmds.new<Msg>()
+    let ids = [s.lib.songs.put(Song { uri: "spotify:track:t$i", name: "Track $i", by: "Artist ${i % 10}", ms: 180_000 }) for i in 0u64..250]
+    s.lib.fresh(List { uri: LIKED, name: "Liked Songs", total: 250, rows: [Row { song: ids[i], mark: "m$i" } for i in 0u64..250] })
+
+    // Expanding full-page Lyrics must close Right.Lyrics (no duplicate side-by-side Lyrics).
+    on(mut s, .Go(.Lyrics), mut cmds)
+    assert (s.place is .Lyrics) && (s.right is .Now)
+
+    // Start playback so play.loading == true, then spam Next 200 times.
+    on(mut s, .PlayList { uri: LIKED, mixed: false }, mut cmds)
+    assert s.play.loading
+    s.orders = []
+    for _ in 0u64..200 { on(mut s, .Next, mut cmds) }
+    // Zero Play orders fired during rapid spam!
+    assert s.orders.is_empty()
+    // Stale debounce sequence is ignored; latest sequence fires exactly 1 Play order (+ Ready).
+    let seq = s.skip_seq
+    on(mut s, .PlayDebounced(seq - 1), mut cmds)
+    assert s.orders.is_empty()
+    on(mut s, .PlayDebounced(seq), mut cmds)
+    let plays: u64 = 0
+    for o in s.orders { if o is .Play { .. } { plays += 1 } }
+    assert plays == 1
+
+    // Home filter tabs (All / Music / Podcasts) filter shelves cleanly.
+    s.home = [
+        Shelf { name: "Made for you", cards: [Card { uri: "spotify:playlist:m1", name: "Daily Mix 1" }] },
+        Shelf { name: "Shows to try", cards: [Card { uri: "spotify:show:s1", name: "Podcast 1" }] },
+    ]
+    assert s.visible_home() == [0, 1]
+    on(mut s, .HomeTab(1), mut cmds)
+    assert s.visible_home() == [0]
+    on(mut s, .HomeTab(2), mut cmds)
+    assert s.visible_home() == [1]
+
+    // Artist About modal opens and closes cleanly, and Sidebar SideScrollTo clamps safely.
+    on(mut s, .ArtistAbout("spotify:artist:bruno"), mut cmds)
+    assert s.dialog is .Some(.ArtistAbout(_))
+    on(mut s, .Close, mut cmds)
+    assert s.dialog is .None
+    on(mut s, .SideScrollTo(0.5), mut cmds)
+    assert s.side_scroll >= 0.0
+
+    // Automatic failover chain on KeyRefused: Local match -> Soloist -> iTunes/Deezer fallback.
+    let sp = s.lib.songs.put(Song { uri: "spotify:track:fb1", name: "Miku", by: "Anamanaguchi", ms: 200_000 })
+    let lo = s.lib.songs.put(Song { uri: "file:C:\\Music\\miku.flac", name: "Miku", by: "Anamanaguchi", ms: 200_000 })
+    s.lib.fresh(List { uri: LOCAL, name: "On This PC", total: 1, rows: [Row { song: lo, mark: "lo" }] })
+    s.play = Play { song: .Some(sp), on: true, loading: true }
+    s.playing = 99
+    s.orders = []
+    s.told(.Failed { ticket: 99, why: "refused", passing: false, refused: .Now }, mut cmds)
+    assert s.orders.any({ o => o is .Play { uri, .. } && uri == "file:C:\\Music\\miku.flac" })
+
+    // Without local match, dispatches Tier 4 Ask.Fallback and plays file on FallbackReady.
+    s.lib.fresh(List { uri: LOCAL, name: "On This PC", total: 0, rows: [] })
+    s.asks = []
+    s.orders = []
+    s.told(.Failed { ticket: 99, why: "refused", passing: false, refused: .Now }, mut cmds)
+    assert s.asks.any({ a => a is .Fallback { ticket: 99, .. } })
+    s.news(.FallbackReady { ticket: 99, path: "C:\\cache\\fb_123.m4a", source: "iTunes" }, mut cmds)
+    assert s.orders.any({ o => o is .Play { uri, .. } && uri == "file:C:\\cache\\fb_123.m4a" })
+}

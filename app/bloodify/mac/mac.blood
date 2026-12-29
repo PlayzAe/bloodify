@@ -57,6 +57,10 @@ pub extern service MacWindow {
     fn resources(mut out: [u8]) -> u64 = "bl_resources"
     fn memory() -> f64 = "bl_memory"
     fn cpu() -> f64 = "bl_cpu"
+    fn private_mode(on: i32) = "bl_private"
+    fn speak(s: [u8]) = "bl_speak"
+    fn exclusive(on: i32) = "bl_exclusive"
+    fn miniplayer() = "bl_miniplayer"
     fn leave() = "bl_leave"
 }
 
@@ -92,6 +96,9 @@ pub fn said(what: i32, value: f64, s: State) -> Msg {
         36 => .Zoom(1)
         37 => .Zoom(-1)
         38 => .Zoom(0)
+        44 => .PrivateSession
+        45 => .Quit
+        46 => .DismissMenus
         _ => .Nothing
     }
 }

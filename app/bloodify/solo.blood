@@ -181,6 +181,7 @@ priv fn Solo.obey(mut p: Solo, o: Order) needs { SoloWorld } {
             if p.s.pid() is .Some(_) { p.level() }
         }
         .Eq(c) => p.eq.set_curve(c)
+        .Dsp(_) => {}
         .Stop => {
             p.on = false
             p.ticket = 0

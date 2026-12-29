@@ -132,6 +132,8 @@ pub fn run_app(move mode: Mode, each: (u64, State) -> bool) -> u8 needs { libres
         if s.place is .List(u) { let _ = library.try_send(.Ask(.List(u.clone()))) }
         s.tell_volume()
         s.tell_eq()
+        s.tell_dsp()
+        if !mode.quiet && s.exclusive { MacWindow.exclusive(1) }
         let _ = chores.try_send(.Files(.Folders(s.folders.clone())))
 
         out = window_loop(mode, d, mut s, began, news, told, deck, late, library, chores, painted, screen, solo, now, frame, each)
@@ -396,6 +398,10 @@ priv fn window_loop(
                     }
                 }
                 .Details => MacWindow.details(if s.halt is .Some(h) { h.why } else { "" })
+                .Private(on) => MacWindow.private_mode(if on { 1 } else { 0 })
+                .Speak(text) => MacWindow.speak(std.bytes.of_str(text))
+                .Exclusive(on) => MacWindow.exclusive(if on { 1 } else { 0 })
+                .Miniplayer => MacWindow.miniplayer()
             }
         }
         l.follow(mut s, look, screen, mode.quiet)

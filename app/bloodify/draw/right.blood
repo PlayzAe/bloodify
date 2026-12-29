@@ -1,11 +1,18 @@
 /// The panel on the right: the queue, or the words of the song.
 namespace bloodify
 
-fn draw_right(mut v: ui.View<Msg>, look: Look, s: State) {
+fn draw_right(mut v: ui.View<Msg>, look: Look, s: State, off: f32) {
     if s.right_w() == 0.0 { return }
     v.col("right", ui.Box { w: px(s.right_w()), h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x0e0a0b)), clip_children: true }) }) { v => match s.right {
-        .Queue => draw_queue(mut v, look, s)
-        .Lyrics => draw_words(mut v, look, s, s.right_w(), s.main_h(), 23.0)
+        .Queue => draw_queue(mut v, look, s, off)
+        .Lyrics => v.col("ly", ui.Box { h: .Fill }) { v =>
+            v.row("h", ui.Box { h: px(42.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { v =>
+                line(mut v, "t", "Lyrics", .Fill, type_of(15.5, HALF, TEXT))
+                pill_small(mut v, "exp", "Expand", .Go(.Lyrics))
+                icon(mut v, s.way(), "x", "xmark", "Close", 28.0, 12.0, DIM, .Show(.Lyrics))
+            }
+            draw_words(mut v, look, s, s.right_w(), std.f32.max(s.main_h() - 42.0, 120.0), 23.0)
+        }
         .Now => draw_now(mut v, look, s, s.right_w() - 40.0)
         .None => {}
     } }
@@ -24,11 +31,14 @@ fn draw_now(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             v.space()
             icon(mut v, s.way(), "x", "xmark", "Close the panel", 32.0, 12.0, DIM, .Show(.Now))
         }
-        v.stack("art", ui.Box { w: px(w), h: px(w), style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(0x120d0e)), shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.45 }) }) { v => cover(mut v, look, "c", song.cover, song.album, w, 10.0) }
+        v.stack("art", ui.Box { w: px(w), h: px(w), style: v.style(ui.Style { radius: 10.0, bg: .Some(ink(0x120d0e)), shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: 0.45 }) }) { v =>
+            v.on_click(.Act(.Album))
+            cover(mut v, look, "c", song.cover, song.album, w, 10.0)
+        }
         gap(mut v, "g1", 14.0)
         v.row("song", ui.Box { h: px(60.0), gap: 8.0, align: .Center }) { v =>
             v.col("w", ui.Box { gap: 0.0 }) { v =>
-                line(mut v, "t", song.name, .Fill, type_of(24.0, BOLD, 0xffffff))
+                words_button(mut v, "t", song.name, type_of(22.0, BOLD, 0xffffff), .Act(.Album))
                 artists(mut v, "b", song, type_of(16.0, REGULAR, DIM), 0.0)
             }
             let on = if s.play.song is .Some(n) { s.lib.liked.contains(n) } else { false }
@@ -43,23 +53,77 @@ fn draw_now(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             draw_glimpse(mut v, look, s, [Verse { ms: 0, words: x.clone() } for x in ls.slice(0, std.num.min(ls.len(), 3))], song, w)
             gap(mut v, "g3", 16.0)
         }
-        let next: Vec<Entry> = []
-        for e in s.queue.mine { if next.len() < 3 { next.push(e) } }
-        for e in s.queue.rest { if next.len() < 3 { next.push(e) } }
-        if !next.is_empty() {
-            v.col("next", ui.Box { w: px(w), gap: 0.0, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(white(0.05)) }) }) { v =>
-                v.row("h", ui.Box { h: px(40.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
-                    line(mut v, "t", "Next in the queue", .Fill, type_of(15.5, HALF, TEXT))
-                    words_button(mut v, "all", "Open", type_of(14.0, REGULAR, DIM), .Show(.Queue))
+        if song.by_uris.len() > 0 && s.lib.list(song.by_uris[0]) is .Some(artist) {
+            v.col("about_artist", ui.Box { w: px(w), gap: 10.0, pad: ui.Insets.all(14.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(white(0.05)), hover_bg: .Some(white(0.08)) }) }) { v =>
+                v.on_click(.ArtistAbout(artist.uri.clone()))
+                line(mut v, "h", "About the artist", .Fill, type_of(14.5, HALF, TEXT))
+                v.row("who", ui.Box { gap: 12.0, align: .Center }) { v =>
+                    if !artist.cover.is_empty() { cover(mut v, look, "c", artist.cover, artist.name, 52.0, 26.0) }
+                    v.col("info", ui.Box { gap: 2.0 }) { v =>
+                        words_button(mut v, "n", artist.name, type_of(17.0, BOLD, 0xffffff), .Go(.List(artist.uri.clone())))
+                        if !artist.note.is_empty() { line(mut v, "m", artist.note, .Fill, type_of(13.5, REGULAR, DIM)) }
+                    }
+                    let have = s.lib.side.any({ x => x.uri == artist.uri })
+                    pill_small(mut v, "f", if have { "Following" } else { "Follow" }, .FollowUri(artist.uri.clone()))
                 }
-                for i in 0..next.len() {
-                    let n = s.lib.songs.get(next[i].song)
-                    v.row_ix(i, ui.Box { h: px(58.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }) }) { v =>
-                        v.on_click(.Line(next[i].key))
-                        cover(mut v, look, "c", n.cover, n.album, 44.0, 4.0)
-                        v.col("w", ui.Box { gap: 0.0 }) { v =>
-                            line(mut v, "t", n.name, .Fill, type_of(15.5, REGULAR, TEXT))
-                            line(mut v, "b", n.by, .Fill, type_of(14.0, REGULAR, DIM))
+                if !artist.about.is_empty() {
+                    let short = if artist.about.len() > 160 {
+                        let cut: u64 = 160
+                        while cut > 0 && (artist.about.byte(cut) & 0xC0) == 0x80 { cut -= 1 }
+                        "${artist.about[0..cut]}…"
+                    } else { artist.about.clone() }
+                    line(mut v, "bio", short, .Fill, type_of(13.5, REGULAR, 0xb9adaf))
+                }
+            }
+            gap(mut v, "g4", 16.0)
+        }
+        if s.credits.uri == song.uri && !s.credits.lines.is_empty() {
+            let people = [c.clone() for c in s.credits.lines if !c.head && !c.roles.is_empty()]
+            if !people.is_empty() {
+                v.col("credits_card", ui.Box { w: px(w), gap: 8.0, pad: ui.Insets.all(14.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(white(0.05)) }) }) { v =>
+                    v.row("h", ui.Box { align: .Center }) { v =>
+                        line(mut v, "t", "Credits", .Fill, type_of(15.0, HALF, TEXT))
+                        words_button(mut v, "all", "Show all", type_of(13.5, REGULAR, DIM), .Act(.Credits))
+                    }
+                    for i in 0..std.num.min(people.len(), 3) {
+                        v.col_ix(i, ui.Box { gap: 1.0 }) { v =>
+                            if !people[i].uri.is_empty() {
+                                words_button(mut v, "n", people[i].name, type_of(14.5, HALF, TEXT), .Go(.List(people[i].uri.clone())))
+                            } else {
+                                line(mut v, "n", people[i].name, .Fill, type_of(14.5, HALF, TEXT))
+                            }
+                            line(mut v, "r", people[i].roles, .Fill, type_of(13.0, REGULAR, DIM))
+                        }
+                    }
+                }
+                gap(mut v, "g5", 16.0)
+            }
+        }
+        if s.dj_on {
+            v.col("dj_no_q", ui.Box { w: px(w), gap: 8.0, pad: ui.Insets.all(14.0), style: v.style(ui.Style { radius: 10.0, bg: .Some(white(0.05)) }) }) { v =>
+                line(mut v, "h", "The DJ doesn't have a queue", .Fill, type_of(15.5, HALF, TEXT))
+                line(mut v, "p", "Your DJ picks each song for you in the moment, so you never know what's coming next.", .Fill, type_of(13.5, REGULAR, DIM))
+                pill_small(mut v, "vibe", "Change vibe", .BloodDj)
+            }
+        } else {
+            let next: Vec<Entry> = []
+            for e in s.queue.mine { if next.len() < 3 { next.push(e) } }
+            for e in s.queue.rest { if next.len() < 3 { next.push(e) } }
+            if !next.is_empty() {
+                v.col("next", ui.Box { w: px(w), gap: 0.0, pad: ui.Insets { left: 8.0, top: 6.0, right: 8.0, bottom: 8.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(white(0.05)) }) }) { v =>
+                    v.row("h", ui.Box { h: px(40.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
+                        line(mut v, "t", "Next in the queue", .Fill, type_of(15.5, HALF, TEXT))
+                        words_button(mut v, "all", "Open", type_of(14.0, REGULAR, DIM), .Show(.Queue))
+                    }
+                    for i in 0..next.len() {
+                        let n = s.lib.songs.get(next[i].song)
+                        v.row_ix(i, ui.Box { h: px(58.0), gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.07)) }) }) { v =>
+                            v.on_click(.Line(next[i].key))
+                            cover(mut v, look, "c", n.cover, n.album, 44.0, 4.0)
+                            v.col("w", ui.Box { gap: 0.0 }) { v =>
+                                line(mut v, "t", n.name, .Fill, type_of(15.5, REGULAR, TEXT))
+                                line(mut v, "b", n.by, .Fill, type_of(14.0, REGULAR, DIM))
+                            }
                         }
                     }
                 }
@@ -74,17 +138,27 @@ fn draw_glimpse(mut v: ui.View<Msg>, look: Look, s: State, vs: Vec<Verse>, song:
     let at = verse_at(vs, s.play.at_ms) ?? 0
     let deep = mix(ink(0x120a0c), light, 0.42)
     v.col("words", ui.Box { w: px(w), h: px(178.0), gap: 6.0, pad: ui.Insets { left: 16.0, top: 12.0, right: 16.0, bottom: 10.0 }, style: v.style(ui.Style { radius: 10.0, bg: .Some(deep), hover_bg: .Some(mix(ink(0x120a0c), light, 0.5)), clip_children: true }) }) { v =>
-        v.on_click(.Show(.Lyrics))
-        line(mut v, "h", "Lyrics", .Fill, type_of(15.5, HALF, TEXT))
+        v.on_click(.Go(.Lyrics))
+        v.row("top", ui.Box { align: .Center }) { v =>
+            line(mut v, "h", "Lyrics", .Fill, type_of(15.5, HALF, TEXT))
+            words_button(mut v, "exp", "Expand", type_of(13.5, REGULAR, DIM), .Go(.Lyrics))
+        }
         for i in at..std.num.min(at + 3, vs.len()) {
             line(mut v, ["a", "b", "c"][i - at], if vs[i].words.is_empty() { "♪" } else { vs[i].words }, .Fill, ui.Style { color: .Some(if i == at { ink(0xffffff) } else { white(0.72) }), font: ui.Font.sized(21.0, BOLD) })
         }
     }
 }
 
-fn draw_queue(mut v: ui.View<Msg>, look: Look, s: State) {
+fn draw_queue(mut v: ui.View<Msg>, look: Look, s: State, off: f32) {
+    if s.dj_on {
+        v.col("dj_q", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(20.0) }) { v =>
+            line(mut v, "h", "The DJ doesn't have a queue", .Fill, type_of(17.0, HALF, TEXT))
+            line(mut v, "p", "Your DJ picks each song for you in the moment, so you never know what's coming next.", .Fill, type_of(14.0, REGULAR, DIM))
+            pill(mut v, "vibe", "Change vibe", "sparkles", true, .BloodDj)
+        }
+        return
+    }
     let h = s.main_h()
-    let off = std.f32.min(s.right_scroll, s.line_most())
     let goal = if s.drag is .Some(d) && d.live { s.target(d) } else { Target.Nowhere }
     let mine = s.queue.mine.len()
     v.stack("queue", ui.Box { h: .Fill }) { v =>

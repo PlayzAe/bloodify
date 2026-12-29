@@ -80,7 +80,10 @@ struct sm_speaker {
     _Atomic uint64_t latency; // ns from the callback's time to the ear
 
     HANDLE thread, wish, room_there, ready;
-    bool raw;
+    bool raw, exclusive_on;
+    int fmt_mode; // 0 = f32, 1 = s24-in-32, 2 = s16
+    float *scratch;
+    uint32_t scratch_frames;
     int32_t first_error;
     IMMDeviceEnumerator *all;
     IMMDevice *device;
@@ -368,6 +371,23 @@ static const GUID ours_client = {0x1CB9AD4C, 0xDBFA, 0x4C32, {0xB1, 0x78, 0xC2, 
 static const GUID ours_client2 = {0x726778CD, 0xF60A, 0x4EDA, {0x82, 0xDE, 0xE4, 0x76, 0x10, 0xCD, 0x78, 0xAA}};
 static const GUID ours_render = {0xF294ACFC, 0x3146, 0x4483, {0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2}};
 static const GUID ours_float = {0x00000003, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
+static const GUID ours_pcm = {0x00000001, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71}};
+static _Atomic bool g_exclusive_want = false;
+
+void sm_speaker_set_exclusive(int32_t on) { atomic_store_explicit(&g_exclusive_want, on != 0, memory_order_release); }
+
+static inline int32_t f32_to_s32(float x) {
+    if (isnan(x)) return 0;
+    if (x >= 1.0f) return 2147483647;
+    if (x <= -1.0f) return -2147483647 - 1;
+    return (int32_t)(x * 2147483647.0f);
+}
+static inline int16_t f32_to_s16(float x) {
+    if (isnan(x)) return 0;
+    if (x >= 1.0f) return 32767;
+    if (x <= -1.0f) return -32768;
+    return (int16_t)(x * 32767.0f);
+}
 
 static IMMDevice *default_device(struct sm_speaker *s) {
     IMMDevice *d = NULL;
@@ -397,29 +417,87 @@ static HRESULT fill(struct sm_speaker *s) {
     BYTE *out;
     e = s->render->lpVtbl->GetBuffer(s->render, n, &out);
     if (FAILED(e)) return e;
-    render(s, (float *)out, n, now_ns() + (uint64_t)waits * 1000000000 / RATE);
+    uint64_t when = now_ns() + (uint64_t)waits * 1000000000 / RATE;
+    if (s->fmt_mode == 0) {
+        render(s, (float *)out, n, when);
+    } else {
+        if (n > s->scratch_frames) {
+            float *buf = realloc(s->scratch, (size_t)n * 8);
+            if (!buf) { s->render->lpVtbl->ReleaseBuffer(s->render, 0, 0); return E_OUTOFMEMORY; }
+            s->scratch = buf;
+            s->scratch_frames = n;
+        }
+        render(s, s->scratch, n, when);
+        if (s->fmt_mode == 1) {
+            int32_t *dst = (int32_t *)out;
+            for (uint32_t i = 0; i < 2 * n; i++) dst[i] = f32_to_s32(s->scratch[i]) & ~0xFF;
+        } else {
+            int16_t *dst = (int16_t *)out;
+            for (uint32_t i = 0; i < 2 * n; i++) dst[i] = f32_to_s16(s->scratch[i]);
+        }
+    }
     atomic_fetch_add_explicit(&s->beats, 1, memory_order_relaxed);
     return s->render->lpVtbl->ReleaseBuffer(s->render, n, 0);
+}
+
+static HRESULT try_exclusive(struct sm_speaker *s) {
+    REFERENCE_TIME def_p = 0, min_p = 0;
+    if (FAILED(s->client->lpVtbl->GetDevicePeriod(s->client, &def_p, &min_p)) || def_p <= 0) def_p = 100000;
+    WAVEFORMATEXTENSIBLE fmts[3] = {
+        { .Format = {.wFormatTag = WAVE_FORMAT_EXTENSIBLE, .nChannels = 2, .nSamplesPerSec = RATE, .nAvgBytesPerSec = RATE * 8, .nBlockAlign = 8, .wBitsPerSample = 32, .cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)}, .Samples.wValidBitsPerSample = 32, .dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT, .SubFormat = ours_float },
+        { .Format = {.wFormatTag = WAVE_FORMAT_EXTENSIBLE, .nChannels = 2, .nSamplesPerSec = RATE, .nAvgBytesPerSec = RATE * 8, .nBlockAlign = 8, .wBitsPerSample = 32, .cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)}, .Samples.wValidBitsPerSample = 24, .dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT, .SubFormat = ours_pcm },
+        { .Format = {.wFormatTag = WAVE_FORMAT_PCM, .nChannels = 2, .nSamplesPerSec = RATE, .nAvgBytesPerSec = RATE * 4, .nBlockAlign = 4, .wBitsPerSample = 16, .cbSize = 0} },
+    };
+    for (int m = 0; m < 3; m++) {
+        if (s->client->lpVtbl->IsFormatSupported(s->client, AUDCLNT_SHAREMODE_EXCLUSIVE, &fmts[m].Format, NULL) != S_OK) continue;
+        HRESULT e = s->client->lpVtbl->Initialize(s->client, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, def_p, def_p, &fmts[m].Format, NULL);
+        if (e == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
+            UINT32 frames = 0;
+            if (SUCCEEDED(s->client->lpVtbl->GetBufferSize(s->client, &frames)) && frames > 0) {
+                REFERENCE_TIME aligned = (REFERENCE_TIME)(((10000000.0 * frames) / RATE) + 0.5);
+                LET_GO(s->client);
+                if (SUCCEEDED(s->device->lpVtbl->Activate(s->device, &ours_client, CLSCTX_ALL, NULL, (void **)&s->client))) {
+                    e = s->client->lpVtbl->Initialize(s->client, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, aligned, aligned, &fmts[m].Format, NULL);
+                }
+            }
+        }
+        if (SUCCEEDED(e)) {
+            s->fmt_mode = m;
+            s->exclusive_on = true;
+            return S_OK;
+        }
+        // Re-activate clean IAudioClient before trying next format or shared fallback.
+        LET_GO(s->client);
+        if (FAILED(s->device->lpVtbl->Activate(s->device, &ours_client, CLSCTX_ALL, NULL, (void **)&s->client))) return E_FAIL;
+    }
+    return E_FAIL;
 }
 
 static HRESULT open_device(struct sm_speaker *s) {
     s->device = default_device(s);
     if (!s->device) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    s->fmt_mode = 0;
+    s->exclusive_on = false;
     HRESULT e = s->device->lpVtbl->GetId(s->device, &s->id);
     if (SUCCEEDED(e)) e = s->device->lpVtbl->Activate(s->device, &ours_client, CLSCTX_ALL, NULL, (void **)&s->client);
-    IAudioClient2 *more = NULL;
-    if (s->raw && SUCCEEDED(e) && SUCCEEDED(s->client->lpVtbl->QueryInterface(s->client, &ours_client2, (void **)&more))) {
-        // An output that doesn't know it says no, and then plays it like anything else.
-        AudioClientProperties p = {.cbSize = sizeof p, .eCategory = AudioCategory_Media, .Options = AUDCLNT_STREAMOPTIONS_RAW};
-        more->lpVtbl->SetClientProperties(more, &p);
+    bool want_excl = atomic_load_explicit(&g_exclusive_want, memory_order_acquire);
+    if (SUCCEEDED(e) && want_excl && SUCCEEDED(try_exclusive(s))) {
+        // Exclusive mode initialized cleanly.
+    } else {
+        IAudioClient2 *more = NULL;
+        if (s->raw && SUCCEEDED(e) && SUCCEEDED(s->client->lpVtbl->QueryInterface(s->client, &ours_client2, (void **)&more))) {
+            // An output that doesn't know it says no, and then plays it like anything else.
+            AudioClientProperties p = {.cbSize = sizeof p, .eCategory = AudioCategory_Media, .Options = AUDCLNT_STREAMOPTIONS_RAW};
+            more->lpVtbl->SetClientProperties(more, &p);
+        }
+        LET_GO(more);
+        // Windows changes the rate and the channels to those of the device.
+        WAVEFORMATEXTENSIBLE f = {
+            .Format = {.wFormatTag = WAVE_FORMAT_EXTENSIBLE, .nChannels = 2, .nSamplesPerSec = RATE, .nAvgBytesPerSec = RATE * 8, .nBlockAlign = 8, .wBitsPerSample = 32, .cbSize = sizeof f - sizeof f.Format},
+            .Samples.wValidBitsPerSample = 32, .dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT, .SubFormat = ours_float,
+        };
+        if (SUCCEEDED(e)) e = s->client->lpVtbl->Initialize(s->client, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, LEAD, 0, &f.Format, NULL);
     }
-    LET_GO(more);
-    // Windows changes the rate and the channels to those of the device.
-    WAVEFORMATEXTENSIBLE f = {
-        .Format = {.wFormatTag = WAVE_FORMAT_EXTENSIBLE, .nChannels = 2, .nSamplesPerSec = RATE, .nAvgBytesPerSec = RATE * 8, .nBlockAlign = 8, .wBitsPerSample = 32, .cbSize = sizeof f - sizeof f.Format},
-        .Samples.wValidBitsPerSample = 32, .dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT, .SubFormat = ours_float,
-    };
-    if (SUCCEEDED(e)) e = s->client->lpVtbl->Initialize(s->client, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, LEAD, 0, &f.Format, NULL);
     if (SUCCEEDED(e)) e = s->client->lpVtbl->SetEventHandle(s->client, s->room_there);
     if (SUCCEEDED(e)) e = s->client->lpVtbl->GetBufferSize(s->client, &s->size);
     if (SUCCEEDED(e)) e = s->client->lpVtbl->GetService(s->client, &ours_render, (void **)&s->render);
@@ -473,6 +551,11 @@ static uint64_t step(struct sm_speaker *s) {
             s->hold = true;
             s->hold_since = now;
         }
+    }
+    // Reopen cleanly if Exclusive Mode was toggled at runtime.
+    if (s->client && !s->hold && s->exclusive_on != atomic_load_explicit(&g_exclusive_want, memory_order_acquire)) {
+        s->hold = true;
+        s->hold_since = now;
     }
     // On the way there: fade, let the last frames be heard, let go.
     if (s->hold && ((s->quiet && heard_by(s, now) >= s->read) || now - s->hold_since >= DRAIN)) drop_device(s, heard_by(s, now));
@@ -558,6 +641,7 @@ void sm_speaker_free(struct sm_speaker *s) {
     if (s->wish) CloseHandle(s->wish);
     if (s->room_there) CloseHandle(s->room_there);
     if (s->ready) CloseHandle(s->ready);
+    free(s->scratch);
     free(s->ring);
     _aligned_free(s);
 }

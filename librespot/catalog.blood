@@ -213,22 +213,91 @@ fn read_credits(v: std.json.Value) -> Credits {
     out
 }
 
-/// The wide picture on top of an artist's page; "" when they have none, or Spotify's web player asks for it in a new way.
-pub fn Session.banner(mut s: Session, artist: Uri) -> str needs { World } {
-    let v = try { graph(mut s, "queryArtistOverview", "{\"uri\":\"$artist\",\"locale\":\"\",\"includePrerelease\":false,\"preReleaseV2\":false}", "reading an artist's picture")? } catch { e => {
-        Journal.note("no wide picture: ${e.message()}")
-        return ""
+/// An artist's header picture, verified badge, monthly listeners, biography, external links, popular playcounts, and Discovered On playlists from `queryArtistOverview`.
+pub struct ArtistAbout {
+    pub banner: str = ""
+    pub verified: bool = false
+    pub listeners: u64 = 0
+    pub followers: u64 = 0
+    pub world_rank: u64 = 0
+    pub top_cities: Vec<(str, u64)> = []
+    pub bio: str = ""
+    pub links: Vec<(str, str)> = []
+    pub playcounts: Vec<(str, u64)> = []
+    pub discovered_on: Vec<Card> = []
+}
+
+/// Strips simple HTML tags (such as Spotify bio `<a href="...">` links) into clean UTF-8 plain text.
+pub fn strip_html(s: str) -> str {
+    let out: Vec<u8> = []
+    let inside = false
+    let lim = std.num.min(s.len(), 4096)
+    for i in 0..lim {
+        let b = s.byte(i)
+        if b == '<' { inside = true; continue }
+        if b == '>' { inside = false; continue }
+        if !inside { out.push(b) }
+    }
+    std.text.from_utf8_lossy(out.view_of()).replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&apos;", "'").replace("&#64;", "@").replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").trim()
+}
+
+/// Reads an artist's wide banner, verified status, monthly listeners, biography, playcounts, Discovered On, and external social links in one query.
+pub fn Session.artist_about(mut s: Session, artist: Uri) -> ArtistAbout needs { World } {
+    let out = ArtistAbout {}
+    let v = try { graph(mut s, "queryArtistOverview", "{\"uri\":\"$artist\",\"locale\":\"\",\"includePrerelease\":false,\"preReleaseV2\":false}", "reading an artist's overview")? } catch { e => {
+        Journal.note("no artist overview: ${e.message()}")
+        return out
     } }
-    let best = ""
     let wide: u32 = 0
     for at in ["data/artistUnion/headerImage/data/sources", "data/artistUnion/visuals/headerImage/sources"] {
-        for c in pictures_at(v, at) { if best.is_empty() || c.width > wide {
-            best = c.url.clone()
+        for c in pictures_at(v, at) { if out.banner.is_empty() || c.width > wide {
+            out.banner = c.url.clone()
             wide = c.width
         } }
     }
-    best
+    out.verified = flag_at(v, "data/artistUnion/profile/verified")
+    out.listeners = number_at(v, "data/artistUnion/stats/monthlyListeners")
+    out.followers = number_at(v, "data/artistUnion/stats/followers")
+    out.world_rank = number_at(v, "data/artistUnion/stats/worldRank")
+    let city_path = "data/artistUnion/stats/topCities/items"
+    for i in 0..std.num.min(count_at(v, city_path), 5) {
+        let city = text_at(v, "$city_path/$i/city")
+        let country = text_at(v, "$city_path/$i/country")
+        let n = number_at(v, "$city_path/$i/numberOfListeners")
+        if !city.is_empty() && n > 0 {
+            let label = if country.is_empty() { city } else { "$city, $country" }
+            out.top_cities.push((label, n))
+        }
+    }
+    let raw_bio = text_at(v, "data/artistUnion/profile/biography/text")
+    if !raw_bio.is_empty() { out.bio = strip_html(raw_bio) }
+    for i in 0..count_at(v, "data/artistUnion/profile/externalLinks/items") {
+        let name = text_at(v, "data/artistUnion/profile/externalLinks/items/$i/name")
+        let url = text_at(v, "data/artistUnion/profile/externalLinks/items/$i/url")
+        if !name.is_empty() && url.starts_with("https://") && url.len() <= 512 && !url.contains(" ") && !url.contains("\n") && !url.contains("\r") && out.links.len() < 8 {
+            out.links.push((name, url))
+        }
+    }
+    let top_path = "data/artistUnion/discography/topTracks/items"
+    for i in 0..std.num.min(count_at(v, top_path), 15) {
+        let u = text_at(v, "$top_path/$i/track/uri")
+        let p = number_at(v, "$top_path/$i/track/playcount")
+        if !u.is_empty() && p > 0 { out.playcounts.push((u, p)) }
+    }
+    let disc_path = "data/artistUnion/relatedContent/discoveredOnV2/items"
+    for i in 0..std.num.min(count_at(v, disc_path), 12) {
+        let u = Uri.parse(text_at(v, "$disc_path/$i/data/uri")) ?? continue
+        let name = text_at(v, "$disc_path/$i/data/name")
+        if name.is_empty() { continue }
+        let by = text_at(v, "$disc_path/$i/data/ownerV2/data/name")
+        let covers = pictures_at(v, "$disc_path/$i/data/images/items/0/sources")
+        out.discovered_on.push(Card { uri: u, name, by, covers })
+    }
+    out
 }
+
+/// The wide picture on top of an artist's page; "" when they have none, or Spotify's web player asks for it in a new way.
+pub fn Session.banner(mut s: Session, artist: Uri) -> str needs { World } { s.artist_about(artist).banner }
 
 /// Artists whose listeners hear this one too. Spotify's record of the artist names them; when it does not, a named
 /// query does; and when that is not known any more, they are the ones on this artist's radio.
