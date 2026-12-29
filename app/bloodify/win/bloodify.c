@@ -605,6 +605,30 @@ static LRESULT CALLBACK beside(HWND w, UINT m, WPARAM a, LPARAM b, UINT_PTR id, 
         blood_ui_post_event(h, m == WM_RBUTTONDOWN ? 4 : 5, mods | 1u << 16, lround(GET_X_LPARAM(b) * k), lround(GET_Y_LPARAM(b) * k));
         return 0;
     }
+    if (m == WM_DROPFILES) {
+        HDROP drop = (HDROP)a;
+        UINT n = DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0);
+        for (UINT i = 0; i < n; i++) {
+            UINT len = DragQueryFileW(drop, i, NULL, 0);
+            if (!len) continue;
+            wchar_t *p = CoTaskMemAlloc(((size_t)len + 1) * sizeof *p);
+            if (!p) continue;
+            DragQueryFileW(drop, i, p, len + 1);
+            DWORD attr = GetFileAttributesW(p);
+            bool ok = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+            if (ok) {
+                AcquireSRWLockExclusive(&g_lock);
+                bool room = g_path_tail - g_path_head < 64 && g_tail - g_head < 64;
+                if (room) g_paths[g_path_tail++ % 64] = p;
+                ReleaseSRWLockExclusive(&g_lock);
+                if (room) say(40, 0); else CoTaskMemFree(p);
+            } else {
+                CoTaskMemFree(p);
+            }
+        }
+        DragFinish(drop);
+        return 0;
+    }
     if (m == WM_XBUTTONDOWN) { say(GET_XBUTTON_WPARAM(a) == XBUTTON1 ? 42 : 43, 0); return TRUE; } // back and forward
     if (m == WM_COMMAND && HIWORD(a) == THBN_CLICKED) {
         UINT id = (UINT)LOWORD(a);
@@ -633,6 +657,7 @@ int32_t bl_setup(uint64_t host) {
     g_window = ui_win_hwnd_for_host(host);
     if (!g_window) return 0;
     SetWindowSubclass(g_window, beside, 1, 0);
+    DragAcceptFiles(g_window, TRUE);
     g_taskbar_created = RegisterWindowMessageW(L"TaskbarButtonCreated");
     // The title bar and taskbar's hover both need an icon. Use the program's own resource rather than rely on the loose
     // icon.ico beside a packaged copy, which a directly-run build does not have.
