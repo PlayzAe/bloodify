@@ -231,7 +231,14 @@ fn draw_head(mut v: ui.View<Msg>, look: Look, s: State, w: f32, l: List, early: 
                 v.stack("fade", ui.Box { h: .Fill, style: v.style(ui.Style { opacity: look.fade }) }) { v => face(mut v, look, s, l.uri, if l.uri == LIKED { LIKED.clone() } else { s.page_cover(look) }, l.name, art, if round { art * 0.5 } else { 10.0 }) }
             } }
             v.col("words", ui.Box { gap: 0.0, justify: .End }) { v =>
-                line(mut v, "kind", kind, .Fill, type_of(14.5, MEDIUM, 0xd9cfd0))
+                if round && l.verified {
+                    v.row("kind", ui.Box { gap: 6.0, align: .Center }) { v =>
+                        symbol(mut v, s.way(), "v", "checkmark.seal.fill", 16.0, 14.0, 2, ink(0x3d91f4))
+                        line(mut v, "t", "Verified Artist", .Fill, type_of(14.5, MEDIUM, 0xd9cfd0))
+                    }
+                } else {
+                    line(mut v, "kind", kind, .Fill, type_of(14.5, MEDIUM, 0xd9cfd0))
+                }
                 let size = fit(mut v, look, l.name, room)
                 v.text_box("name", l.name, .Fill, px(size * 1.24), v.style(type_of(size, TITLES, 0xffffff)))
                 v.describe_heading()
@@ -355,7 +362,7 @@ fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
     let song = s.lib.songs.get(n)
     let number = s.number_w()
     let album = s.open_list_is_album()
-    let wide = w > 760.0 && !album
+    let wide = w > 760.0 && !album && !s.on_artist()
     let playing = s.play.song == .Some(n)
     let chosen = s.sel.contains(mark)
     let id = v.id_at("song", i)
@@ -389,6 +396,9 @@ fn draw_song(mut v: ui.View<Msg>, look: Look, s: State, i: u64, w: f32) {
                 }
             }
             if wide { v.row("al", ui.Box { w: px(w * 0.26) }) { v => words_button(mut v, "a", song.album, type_of(14.5, REGULAR, DIM), .Go(.List(song.album_uri.clone()))) } }
+            if s.on_artist() && song.plays > 0 && w >= 560.0 {
+                v.text_box("plays", count(song.plays), px(112.0), px(20.0), v.style(ui.Style { color: .Some(ink(FAINT)), font: ui.Font.aligned(14.0, DIGITS, .Right) }))
+            }
             if wide && added > 0 { line(mut v, "d", ago(added, s.today_ms), px(108.0), type_of(14.0, REGULAR, FAINT)) }
             if tight {} else if hot && !song.is_local() { plus(mut v, look, s, "add", "Add to playlist", 32.0, 18.0, .Adder { songs: [n], x: s.side_w() + w - 260.0, y: s.page().top_of_row(i) - s.off() + 40.0 }) } else { v.spacer("add", px(32.0), px(1.0)) }
             let on = s.lib.liked.contains(n)

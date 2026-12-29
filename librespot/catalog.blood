@@ -218,9 +218,11 @@ fn read_credits(v: std.json.Value) -> Credits {
 pub struct Overview {
     /// The wide picture on top of the page; "" when they have none.
     pub banner: str = ""
+    pub verified: bool = false
     pub listeners: u64 = 0
     /// Their life in plain text, a line for each paragraph.
     pub bio: str = ""
+    pub playcounts: Vec<(str, u64)> = []
 }
 
 pub fn Session.overview(mut s: Session, artist: Uri) -> Overview needs { World } {
@@ -231,13 +233,19 @@ pub fn Session.overview(mut s: Session, artist: Uri) -> Overview needs { World }
     read_overview(v)
 }
 fn read_overview(v: std.json.Value) -> Overview {
-    let out = Overview { listeners: number_at(v, "data/artistUnion/stats/monthlyListeners"), bio: plain(text_at(v, "data/artistUnion/profile/biography/text")) }
+    let out = Overview { verified: flag_at(v, "data/artistUnion/profile/verified"), listeners: number_at(v, "data/artistUnion/stats/monthlyListeners"), bio: plain(text_at(v, "data/artistUnion/profile/biography/text")) }
     let wide: u32 = 0
     for at in ["data/artistUnion/headerImage/data/sources", "data/artistUnion/visuals/headerImage/sources"] {
         for c in pictures_at(v, at) { if out.banner.is_empty() || c.width > wide {
             out.banner = c.url.clone()
             wide = c.width
         } }
+    }
+    let top_path = "data/artistUnion/discography/topTracks/items"
+    for i in 0..std.num.min(count_at(v, top_path), 15) {
+        let u = text_at(v, "$top_path/$i/track/uri")
+        let p = number_at(v, "$top_path/$i/track/playcount")
+        if !u.is_empty() && p > 0 { out.playcounts.push((u, p)) }
     }
     out
 }
@@ -257,7 +265,7 @@ fn plain(html: str) -> str {
         if mark.starts_with("br") || mark == "/p" { out = "$out\n" }
         out = "$out${part[end + 1..part.len()]}"
     }
-    for (a, b) in [("&quot;", "\""), ("&#39;", "'"), ("&#x27;", "'"), ("&#34;", "\""), ("&apos;", "'"), ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")] { out = out.replace(a, b) }
+    for (a, b) in [("&quot;", "\""), ("&#39;", "'"), ("&#x27;", "'"), ("&#34;", "\""), ("&apos;", "'"), ("&#64;", "@"), ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")] { out = out.replace(a, b) }
     let lines: Vec<str> = []
     for l in out.replace("\r", "\n").split("\n") { if !l.trim().is_empty() { lines.push(l.trim().clone()) } }
     std.text.join(lines, "\n")
