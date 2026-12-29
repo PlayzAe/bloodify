@@ -906,3 +906,24 @@ test "the person's own playlist has no radio in its menu" {
     assert s.menu is .Some(m) && m.items.any({ c => c.label == "Add to your library" || c.label == "Edit details" })
     assert s.menu is .Some(m) && !m.items.any({ c => c.label == "Start a radio" })
 }
+
+test "sharp covers default on, toggle and persist, and upgrade Spotify CDN URLs" {
+    let s = State {}
+    assert s.hd_covers
+    on(mut s, .HdCovers, mut ui.Cmds.new<Msg>())
+    assert !s.hd_covers
+    let saved = s.saved()
+    let again = State {}
+    again.restore(saved)
+    assert !again.hd_covers
+    let c = Covers.new()
+    defer c.close()
+    c.scale = 1.0
+    assert c.side(true) == 640 && c.side(false) == 96
+    c.hd = false
+    assert c.side(true) == 208 && c.side(false) == 48
+    assert hd_cover_url("https://i.scdn.co/image/ab67616d00001e02abcdef") == "https://i.scdn.co/image/ab67616d0000b273abcdef"
+    assert hd_cover_url("https://i.scdn.co/image/ab67616d00004851abcdef") == "https://i.scdn.co/image/ab67616d0000b273abcdef"
+    assert hd_cover_url("https://i.scdn.co/image/ab67616100005174abcdef") == "https://i.scdn.co/image/ab6761610000e5ebabcdef"
+    assert hd_cover_url("https://example.com/cover.jpg") == "https://example.com/cover.jpg"
+}

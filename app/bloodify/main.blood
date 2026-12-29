@@ -208,6 +208,11 @@ priv fn window_loop(
             r.invalidate(ui.app.MAIN)
         }
         look.covers.scale = s.scale * s.zoom
+        if look.covers.hd != s.hd_covers {
+            look.covers.hd = s.hd_covers
+            look.covers.rev += 1
+            r.invalidate(ui.app.MAIN)
+        }
         look.k = s.scale * s.zoom
         // The window has to be there for it.
         if s.zoom != zoomed && r.is_open(ui.app.MAIN) {

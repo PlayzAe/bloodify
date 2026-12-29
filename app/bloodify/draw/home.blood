@@ -13,7 +13,18 @@ fn draw_home_head(mut v: ui.View<Msg>, look: Look, s: State) {
             } else if s.offline {
                 nothing(mut v, s.way(), "off", "wifi.slash", on_pc("No connection to Spotify. The songs on this Mac play all the same.")) { v => pill(mut v, "local", on_pc("On This Mac"), "", false, .Go(.List(LOCAL))) }
             } else {
-                v.col("wait", ui.Box { h: px(260.0), align: .Center, justify: .Center }) { v => spinner(mut v, "s", 48.0, ink(BLOOD)) }
+                let k = s.tiles()
+                let w = (s.inner_w() - 12.0 * (k - 1).to_f32()) / k.to_f32()
+                for row in 0u64..2 {
+                    v.row_at("sk", row, ui.Box { h: px(76.0), gap: 12.0 }) { v =>
+                        for col in 0u64..k {
+                            v.row_ix(col, ui.Box { w: px(w), h: px(64.0), gap: 12.0, align: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 14.0, bottom: 0.0 }, style: v.style(ui.Style { radius: 8.0, clip_children: true, bg: .Some(white(0.04)) }) }) { v =>
+                                skel(mut v, "a", px(64.0), 64.0, 0.0)
+                                skel(mut v, "t", px(std.f32.min(w * 0.48, 120.0)), 14.0, 5.0)
+                            }
+                        }
+                    }
+                }
             }
             return
         }
@@ -64,8 +75,8 @@ fn draw_ask(mut v: ui.View<Msg>, s: State) {
                 v.on_key(.Enter, ui.Mods {}, .AskedPick)
             }
             if !q.is_empty() { icon(mut v, s.way(), "x", "xmark.circle.fill", "Clear", 28.0, 13.0, FAINT, .Query("")) } else if !s.asking && s.ask_w() > 200.0 {
-                word(mut v, "k", s.key_here("⌘L"), type_of(13.0, MEDIUM, 0xa3989a))
-                v.spacer("e", px(8.0), px(1.0))
+                kbd(mut v, "k", s.key_here("⌘L"), false)
+                v.spacer("e", px(4.0), px(1.0))
             }
         }
         // The first press asks for the keyboard; those after it are the field's.
@@ -138,6 +149,11 @@ fn draw_settings(mut v: ui.View<Msg>, look: Look, s: State) {
             let z = s.zoom_held ?? s.zoom
             v.text_box("n", "${std.f32.round(z * 100.0).to_u64()} %", px(56.0), px(20.0), v.style(ui.Style { color: .Some(ink(DIM)), font: ui.Font.aligned(14.0, DIGITS, .Right) }))
             slider_held(mut v, s.way(), "z", "Size", z - 0.8, 150.0) { x, pulled => if pulled { .ZoomHold(0.8 + x) } else { .ZoomTo(0.8 + x) } }
+        }
+        v.rect("l_hd", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+        v.row("hd", ui.Box { h: px(68.0), gap: 14.0, align: .Center }) { v =>
+            setting(mut v, "s", "Sharp covers", "Keep large covers crisp at full resolution (up to 640 px). Turn off to save memory")
+            ui.kit.switch(mut v, "on", "", s.hd_covers, Msg.HdCovers, .Dark)
         }
         if s.solo_here() {
             v.rect("l6", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })

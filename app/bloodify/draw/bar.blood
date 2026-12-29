@@ -48,15 +48,19 @@ fn draw_transport(mut v: ui.View<Msg>, look: Look, s: State, big: f32) {
     v.row("transport", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { v =>
         if !s.slim() { switch(mut v, s.way(), "mix", "shuffle", if s.queue.shuffle { "Shuffle is on" } else { "Shuffle" }, lamp(s.queue.shuffle), 36.0, 17.0, .Shuffle) }
         icon(mut v, s.way(), "back", "backward.fill", "Previous", 40.0, 19.0, TEXT, .Previous)
-        v.stack("play", ui.Box { w: px(big), h: px(big), style: st }) { v =>
-            unseen(mut v, "b", if s.play.on { "Pause" } else { "Play" }, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()) }, .Toggle)
-            if s.play.loading {
-                spinner(mut v, "wait", big, ink(BACK))
-            } else {
-                sign(mut v, look, "i", if s.play.on { "pause" } else { "play" }, big, big * 0.46, BACK, false)
+        let hot = !s.rolling && v.hover_within(v.scope_id().child("play"))
+        let draw_big = big * v.spring("bar_play", if hot { 1.07 } else { 1.0 }, ui.motion.SWIFT)
+        v.col("play", ui.Box { w: px(big), h: px(big), align: .Center, justify: .Center }) { v =>
+            v.stack("c", ui.Box { w: px(draw_big), h: px(draw_big), style: st }) { v =>
+                unseen(mut v, "b", if s.play.on { "Pause" } else { "Play" }, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()) }, .Toggle)
+                if s.play.loading {
+                    spinner(mut v, "wait", draw_big, ink(BACK))
+                } else {
+                    sign(mut v, look, "i", if s.play.on { "pause" } else { "play" }, draw_big, draw_big * 0.46, BACK, false)
+                }
             }
         }
-        tip(mut v, if s.play.on { "Pause" } else { "Play" }, (!s.rolling && v.hover_within(v.scope_id().child("play"))))
+        tip(mut v, if s.play.on { "Pause" } else { "Play" }, hot)
         icon(mut v, s.way(), "next", "forward.fill", "Next", 40.0, 19.0, TEXT, .Next)
         if !s.slim() { switch(mut v, s.way(), "again", if s.queue.repeat is .One { "repeat.1" } else { "repeat" }, "Repeat", lamp(!(s.queue.repeat is .Off)), 36.0, 17.0, .Repeat) }
     }
@@ -65,7 +69,10 @@ fn draw_transport(mut v: ui.View<Msg>, look: Look, s: State, big: f32) {
 fn spinner(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
     v.canvas(key, ui.Size { w: size, h: size }) { mut c, _ =>
         let m = ui.canvas.Pt.new(size * 0.5, size * 0.5)
-        c.arc(m, size * 0.24, 0.0, 4.4, ui.canvas.StrokeStyle { width: 2.4, ink: color, caps: ui.CAP_ROUND, drift: .Spin { rad_per_s: 7.0 } })
+        let r = size * 0.30
+        let w = if size <= 18.0 { 2.0 } else { 2.4 }
+        c.arc(m, r, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: w, ink: color.with_alpha(0.18), caps: ui.CAP_ROUND })
+        c.arc(m, r, 0.0, 2.2, ui.canvas.StrokeStyle { width: w, ink: color, caps: ui.CAP_ROUND, drift: .Spin { rad_per_s: 7.0 } })
     }
 }
 

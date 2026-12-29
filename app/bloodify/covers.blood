@@ -50,9 +50,14 @@ pub linear struct Covers {
     priv came: u64 = 0
     /// Pixels to a point of the screen: pictures are kept as large as they are shown.
     pub scale: f32 = 2.0
+    /// Keep covers crisp at up to 640 px (big) and 96 px (small) even on 1x displays.
+    pub hd: bool = true
 }
 
-pub fn Covers.side(c: Covers, big: bool) -> u32 { ((if big { BIG } else { SMALL }) * c.scale).to_u32() }
+pub fn Covers.side(c: Covers, big: bool) -> u32 {
+    let base = ((if big { BIG } else { SMALL }) * c.scale).to_u32()
+    if c.hd { std.num.max(base, if big { 640 } else { 96 }) } else { base }
+}
 
 pub fn Covers.new() -> Covers { Covers { all: Map.new(), wanted: std.sync.Mutex.new([]), whole: std.sync.Mutex.new(Map.new()), asked: Map.new(), frame: 1 } }
 

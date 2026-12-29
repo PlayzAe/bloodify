@@ -169,6 +169,11 @@ fn draw_top(mut v: ui.View<Msg>, look: Look, s: State, off: f32, light: ui.Color
                 symbol(mut v, s.way(), "i", "wifi.slash", 14.0, 11.0, 2, ink(BRIGHT))
                 v.text("t", "Offline", v.style(type_of(14.0, HALF, BRIGHT)))
             }
+        } else if (s.who is .In { .. }) && (s.play.loading || (s.place is .Home && s.home.is_empty())) {
+            v.row("busy", ui.Box { w: .Hug, h: px(28.0), gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(white(0.06)) }) }) { v =>
+                spinner(mut v, "s", 14.0, ink(BLOOD))
+                v.text("t", "Loading", v.style(type_of(12.5, MEDIUM, DIM)))
+            }
         }
         icon(mut v, s.way(), "cmd", "command", "Commands", 32.0, 13.0, DIM, .Palette)
     }
@@ -179,16 +184,21 @@ fn draw_top(mut v: ui.View<Msg>, look: Look, s: State, off: f32, light: ui.Color
     } }
 }
 
-/// The red button that plays a list, or pauses it.
+/// The red button that plays a list, or pauses it. Grows and brightens slightly under the pointer.
 fn round_play(mut v: ui.View<Msg>, look: Look, key: str, s: State, uri: str, size: f32) {
     let mine = s.queue.from == uri && s.play.song is .Some(_)
     let on = mine && s.play.on
-    let st = v.style(ui.Style { corners: .Circle, bg: .Some(ink(BLOOD)), shadow_blur: size * 0.4, shadow_dy: 4.0, shadow_alpha: 0.4 })
-    v.stack(key, ui.Box { w: px(size), h: px(size), style: st }) { v =>
-        unseen(mut v, "b", if on { "Pause" } else { "Play" }, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.14)), pressed_bg: .Some(ink(0x000000, 0.2)) }, if mine { .Toggle } else { .PlayList { uri: uri.clone(), mixed: false } })
-        sign(mut v, look, "i", if on { "pause" } else { "play" }, size, size * 0.46, 0xffffff, true)
+    let hot = !s.rolling && v.hover_within(v.scope_id().child(key))
+    let grow = v.spring("play_$key", if hot { 1.06 } else { 1.0 }, ui.motion.SWIFT)
+    let draw_sz = size * grow
+    let st = v.style(ui.Style { corners: .Circle, bg: .Some(ink(if hot { BRIGHT } else { BLOOD })), shadow_blur: draw_sz * 0.42, shadow_dy: 4.0, shadow_alpha: if hot { 0.55 } else { 0.4 } })
+    v.col(key, ui.Box { w: px(size), h: px(size), align: .Center, justify: .Center }) { v =>
+        v.stack("c", ui.Box { w: px(draw_sz), h: px(draw_sz), style: st }) { v =>
+            unseen(mut v, "b", if on { "Pause" } else { "Play" }, ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()), hover_bg: .Some(white(0.10)), pressed_bg: .Some(ink(0x000000, 0.2)) }, if mine { .Toggle } else { .PlayList { uri: uri.clone(), mixed: false } })
+            sign(mut v, look, "i", if on { "pause" } else { "play" }, draw_sz, draw_sz * 0.46, 0xffffff, true)
+        }
     }
-    tip(mut v, if on { "Pause" } else { "Play" }, (!s.rolling && v.hover_within(v.scope_id().child(key))))
+    tip(mut v, if on { "Pause" } else { "Play" }, hot)
 }
 
 /// The largest type in which `text` fits on one line of `w`, of a poster's sizes.
@@ -210,7 +220,21 @@ fn draw_hero(mut v: ui.View<Msg>, look: Look, s: State, w: f32) {
             v.col("bad", ui.Box { h: .Fill, justify: .Center }) { v => nothing(mut v, s.way(), "n", "exclamationmark.circle", s.no_list_why) { v => pill(mut v, "again", "Try again", "", false, .Retry) } }
             return
         }
-        v.col("wait", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => spinner(mut v, "s", 48.0, ink(BLOOD)) }
+        let art: f32 = if w < 600.0 { 124.0 } else { 208.0 }
+        v.col("wait", ui.Box { h: .Fill, pad: ui.Insets { left: 32.0, top: PAGE_TOP, right: 32.0, bottom: 0.0 } }) { v =>
+            v.row("up", ui.Box { h: px(s.hero_h() - 92.0 - PAGE_TOP), gap: 28.0, align: .End }) { v =>
+                skel(mut v, "art", px(art), art, 10.0)
+                v.col("words", ui.Box { gap: 12.0, justify: .End }) { v =>
+                    skel(mut v, "k", px(64.0), 14.0, 5.0)
+                    skel(mut v, "n", px(std.f32.min(w * 0.42, 320.0)), 44.0, 8.0)
+                    skel(mut v, "m", px(std.f32.min(w * 0.28, 200.0)), 14.0, 5.0)
+                }
+            }
+            v.row("deeds", ui.Box { h: .Fill, gap: 14.0, align: .Center }) { v =>
+                skel(mut v, "p", px(54.0), 54.0, 27.0)
+                spinner(mut v, "s", 24.0, ink(BLOOD))
+            }
+        }
     }
 }
 
@@ -495,13 +519,15 @@ fn draw_shelf(mut v: ui.View<Msg>, look: Look, s: State, x: Shelf, more: bool) {
 fn draw_card(mut v: ui.View<Msg>, look: Look, s: State, j: u64, c: Card, size: f32) {
     let round = c.uri.starts_with("spotify:artist:")
     let hot = (!s.rolling && v.hover_within(v.scope_id().index(j)))
-    v.col_ix(j, ui.Box { w: px(size), h: .Fill, gap: 0.0 }) { v =>
+    let lift = v.spring("card_${c.uri}", if hot { 1.0 } else { 0.0 }, ui.motion.SWIFT)
+    let card_st = v.style(ui.Style { radius: 10.0, bg: .Some(if hot { white(0.06) } else { ui.Color.clear() }), border_w: 1.0, border: .Some(if hot { white(0.08) } else { ui.Color.clear() }) })
+    v.col_ix(j, ui.Box { w: px(size), h: .Fill, gap: 0.0, style: card_st }) { v =>
         v.on_click(.Open(.Card(c.uri.clone())))
         v.stack("art", ui.Box { w: px(size), h: px(size) }) { v =>
             face(mut v, look, s, c.uri, c.cover, c.name, size, if round { size * 0.5 } else { 8.0 })
-            if hot {
-                v.rect("dim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: if round { size * 0.5 } else { 8.0 }, bg: .Some(ink(0x000000, 0.28)) }) })
-                v.col("p", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(10.0) }) { v => round_play(mut v, look, "play", s, c.uri, 44.0) }
+            if lift > 0.02 {
+                v.rect("dim", ui.Box { h: .Fill, style: v.style(ui.Style { radius: if round { size * 0.5 } else { 8.0 }, bg: .Some(ink(0x000000, 0.28 * lift)) }) })
+                v.col("p", ui.Box { h: .Fill, align: .End, justify: .End, pad: ui.Insets { left: 10.0, top: 10.0, right: 10.0, bottom: 10.0 + (1.0 - lift) * 6.0 }, style: v.style(ui.Style { opacity: lift }) }) { v => round_play(mut v, look, "play", s, c.uri, 44.0) }
             }
         }
         v.spacer("s", .Fill, px(9.0))

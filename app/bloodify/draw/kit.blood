@@ -149,6 +149,20 @@ fn word(mut v: ui.View<Msg>, key: str, text: str, st: ui.Style) {
 }
 fn wide(mut v: ui.View<Msg>, text: str, st: ui.Style) -> f32 { std.f32.ceil(v.measure_text(text, st.font)) + 2.0 }
 
+/// A compact keycap badge for keyboard shortcuts.
+fn kbd(mut v: ui.View<Msg>, key: str, text: str, lit: bool) {
+    let st = type_of(12.0, MEDIUM, if lit { 0xffffff } else { DIM })
+    let w = wide(mut v, text, st)
+    v.row(key, ui.Box { w: .Hug, h: px(22.0), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 5.0, bg: .Some(white(if lit { 0.16 } else { 0.08 })), border_w: 1.0, border: .Some(white(if lit { 0.28 } else { 0.14 })) }) }) { v =>
+        line(mut v, "t", text, px(w), st)
+    }
+}
+
+/// A muted rounded placeholder block while content is loading.
+fn skel(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, radius: f32) {
+    v.rect(key, ui.Box { w, h: px(h), style: v.style(ui.Style { radius, bg: .Some(white(0.06)) }) })
+}
+
 /// What a sign needs to know of the window: whether the page rolls, and how many of the screen's pixels a point is.
 @derive(Copy)
 struct Way { still: bool, k: f32 }

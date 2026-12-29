@@ -130,7 +130,7 @@ fn draw_palette(mut v: ui.View<Msg>, look: Look, s: State, p: Palette) {
                         if x.symbol.is_empty() { cover(mut v, look, "c", x.cover, x.label, 30.0, 4.0) } else { symbol(mut v, s.way(), "i", x.symbol, 30.0, 15.0, 2, ink(if on { 0xffffff } else { DIM })) }
                         line(mut v, "t", x.label, .Fill, type_of(16.0, REGULAR, 0xffffff))
                         if !x.note.is_empty() { v.text_box("n", x.note, px(170.0), px(21.0), v.style(ui.Style { color: .Some(if on { white(0.75) } else { ink(FAINT) }), font: ui.Font.aligned(14.0, REGULAR, .Right) })) }
-                        if !x.keys.is_empty() { word(mut v, "k", x.keys, type_of(16.0, REGULAR, if on { 0xffffff } else { DIM })) }
+                        if !x.keys.is_empty() { kbd(mut v, "k", x.keys, on) }
                     }
                 }
             }
@@ -278,7 +278,7 @@ fn draw_keys(mut v: ui.View<Msg>, s: State) {
                 for c in 0u64..2 { v.col_ix(c, ui.Box { w: .Fill, h: .Fill }) { v =>
                     for i in c * half..std.num.min((c + 1) * half, keys.len()) {
                         v.row_at("key", i, ui.Box { h: px(36.0), gap: 14.0, align: .Center }) { v =>
-                            line(mut v, "k", keys[i].0, px(116.0), type_of(14.5, HALF, TEXT))
+                            v.row("kw", ui.Box { w: px(116.0), align: .Center }) { v => kbd(mut v, "k", keys[i].0, false) }
                             line(mut v, "t", keys[i].1, .Fill, type_of(14.5, REGULAR, DIM))
                         }
                     }
@@ -328,7 +328,7 @@ fn draw_halt(mut v: ui.View<Msg>, s: State, h: Halt) {
 }
 
 fn draw_toasts(mut v: ui.View<Msg>, s: State) {
-    if s.toasts.is_empty() { return }
+    if s.toasts.is_empty() || (s.halt is .Some(_)) { return }
     let t = s.toasts[s.toasts.len() - 1]
     let wide = v.measure_text(t.text, ui.Font.sized(14.5, MEDIUM))
     let w = std.f32.min(wide + (if t.undo { 116.0 } else { 44.0 }), 640.0)
@@ -352,15 +352,16 @@ fn draw_tip(mut v: ui.View<Msg>, s: State) {
     if !s.tip.shown || s.tip.label.is_empty() { return }
     let keys = s.key_here(key_of(s.tip.label))
     let st = type_of(13.0, MEDIUM, TEXT)
-    let w = wide(mut v, s.tip.label, st) + 22.0 + (if keys.is_empty() { 0.0 } else { wide(mut v, keys, st) + 10.0 })
-    let h: f32 = 30.0
+    let kst = type_of(12.0, MEDIUM, DIM)
+    let w = wide(mut v, s.tip.label, st) + 22.0 + (if keys.is_empty() { 0.0 } else { wide(mut v, keys, kst) + 24.0 })
+    let h: f32 = 32.0
     let x = s.way().snap(std.f32.clamp(s.tip.x - w * 0.5, 6.0, s.w - w - 6.0))
     let y = s.way().snap(if s.tip.top > h + 40.0 { s.tip.top - h - 6.0 } else { s.tip.bottom + 6.0 })
     v.col("tip", ui.Box { w: px(x + w), h: px(y + h), pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 }, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { v =>
         v.decorative()
-        v.row("p", ui.Box { w: px(w), h: px(h), gap: 10.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ink(0x2b2224)), border_w: 1.0, border: .Some(white(0.12)), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.5 }) }) { v =>
+        v.row("p", ui.Box { w: px(w), h: px(h), gap: 8.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(ink(0x2b2224)), border_w: 1.0, border: .Some(white(0.12)), shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.5 }) }) { v =>
             word(mut v, "t", s.tip.label, st)
-            if !keys.is_empty() { word(mut v, "k", keys, type_of(13.0, MEDIUM, DIM)) }
+            if !keys.is_empty() { kbd(mut v, "k", keys, false) }
         }
     }
 }

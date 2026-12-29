@@ -126,6 +126,7 @@ pub enum Msg {
     WordsBack
     Equalizer
     EqOn
+    HdCovers
     EqBand { band: u64, db: f32 }
     EqPreset(u64)
     Palette
@@ -480,6 +481,8 @@ pub struct State {
     pub muted: bool = false
     pub eq: sound.Curve = sound.Curve { preamp: 0.0, bands: [0.0; 10] }
     pub eq_on: bool = true
+    /// Keep large covers at full resolution (up to 640 px) instead of downscaling to 208 pt.
+    pub hd_covers: bool = true
     pub preset: u64 = 0
     pub eq_open: bool = false
     pub words: Words = .None

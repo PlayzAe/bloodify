@@ -37,9 +37,23 @@ pub fn work_on(dir: str, made_up: str, inbox: std.sync.Channel<Chore>, out: std.
 @derive(Copy)
 pub struct NoPicture {}
 
+/// Upgrades known Spotify 64px / 300px / 320px CDN prefixes to their 640px HD variants.
+pub fn hd_cover_url(url: str) -> str {
+    if url.starts_with("https://i.scdn.co/image/ab67616d00001e02") { return url.replace("ab67616d00001e02", "ab67616d0000b273") }
+    if url.starts_with("https://i.scdn.co/image/ab67616d00004851") { return url.replace("ab67616d00004851", "ab67616d0000b273") }
+    if url.starts_with("https://i.scdn.co/image/ab6761610000f178") { return url.replace("ab6761610000f178", "ab6761610000e5eb") }
+    if url.starts_with("https://i.scdn.co/image/ab67616100005174") { return url.replace("ab67616100005174", "ab6761610000e5eb") }
+    url.clone()
+}
+
 priv fn paint(dir: str, made_up: str, w: Want) -> Painted needs { librespot.Web, librespot.Journal, std.sys.Fs } fails { NoPicture } {
     if w.url.starts_with("sign:") { return .Here(Pic { want: w.clone(), pixels: draw_sign(w.url, w.side), side: w.side, tokens: [] }) }
-    let bytes = try { picture_bytes(dir, made_up, w.url)? } catch { _ => fail NoPicture {} }
+    let best = if w.big() && w.side >= 480 { hd_cover_url(w.url) } else { w.url.clone() }
+    let bytes = if best != w.url {
+        try { picture_bytes(dir, made_up, best)? } catch { _ => try { picture_bytes(dir, made_up, w.url)? } catch { _ => fail NoPicture {} } }
+    } else {
+        try { picture_bytes(dir, made_up, w.url)? } catch { _ => fail NoPicture {} }
+    }
     let img = try { image.decode(bytes, image.Caps.default())? } catch { _ => fail NoPicture {} }
     .Here(pic_of(move img, w)?)
 }
@@ -63,8 +77,15 @@ pub fn pic_of(move img: image.Image, w: Want) -> Pic fails { NoPicture } {
         }
         img = image.Image { w: s, h: s, pixels: cut }
     }
-    let small = try { image.resample(img, w.side, w.side, .Lanczos)? } catch { _ => fail NoPicture {} }
-    Pic { want: w.clone(), tokens: visuals.cover_tokens(small.pixels), pixels: small.pixels, side: w.side }
+    let target = std.num.min(w.side, img.w)
+    let out = if img.w == target { move img } else { try { image.resample(img, target, target, .Lanczos)? } catch { _ => fail NoPicture {} } }
+    let tokens = if out.w > 64 {
+        let few = try { image.resample(out, 64, 64, .Lanczos)? } catch { _ => fail NoPicture {} }
+        visuals.cover_tokens(few.pixels)
+    } else {
+        visuals.cover_tokens(out.pixels)
+    }
+    Pic { want: w.clone(), tokens, pixels: out.pixels, side: out.w }
 }
 
 pub fn picture_bytes(dir: str, made_up: str, url: str) -> Vec<u8> needs { librespot.Web, librespot.Journal, std.sys.Fs } fails { NoPicture } {

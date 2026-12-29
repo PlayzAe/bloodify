@@ -263,6 +263,7 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             s.eq_on = !s.eq_on
             s.tell_eq()
         }
+        .HdCovers => s.hd_covers = !s.hd_covers
         .EqBand { band, db } => {
             s.eq.bands[band] = std.f64.round(std.f64.clamp(db.to_f64(), 0.0 - sound.MAX_DB, sound.MAX_DB) * 2.0) / 2.0
             // Half of what the loudest band adds is taken off the whole, as the ready curves do.

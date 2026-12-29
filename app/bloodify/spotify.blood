@@ -448,7 +448,7 @@ fn best_cover(cs: Vec<librespot.Cover>) -> str {
     let out = ""
     let width: u32 = 0
     for c in cs {
-        if out.is_empty() || width < 300 && c.width > width || c.width >= 300 && c.width < width {
+        if out.is_empty() || c.width > width {
             out = c.url.clone()
             width = c.width
         }
