@@ -83,7 +83,7 @@ fn draw_main(mut v: ui.View<Msg>, look: Look, s: State) {
                                 let all = more + (if s.sees_liked() { 1 } else { 0 })
                                 if k < more {
                                     v.row("see", ui.Box { h: .Fill, pad: ui.Insets { left: 12.0, top: 14.0, right: 0.0, bottom: 0.0 } }) { v => words_button(mut v, "b", if s.popular_all { "See less" } else { "See more" }, type_of(14.5, HALF, DIM), .Popular) }
-                                } else if k < all { draw_liked(mut v, look, s, l) } else if k - all < l.shelves.len() { draw_shelf(mut v, look, s, l.shelves[k - all], true) } else { draw_life(mut v, s, l) }
+                                } else if k < all { draw_liked(mut v, look, s, l) } else if k - all < l.shelves.len() { draw_shelf(mut v, look, s, l.shelves[k - all], true) } else { draw_life(mut v, look, s, l) }
                             }
                             .Shelf { .. } => if s.open_shelf() is .Some(x) { draw_cards(mut v, look, s, x, k * cards(s.inner_w()).0) }
                             .Settings | .Equalizer => {}
@@ -414,21 +414,44 @@ fn ago(ms: i64, today_ms: i64) -> str {
     "${t.day.to_u64()} ${months[t.month.to_u64() - 1]} ${t.year.to_i64()}"
 }
 
-/// The first lines of an artist's life; a press shows all of it.
-fn draw_life(mut v: ui.View<Msg>, s: State, l: List) {
+fn link_label(name: str) -> str {
+    match name { "TWITTER" => "X (Twitter)", "INSTAGRAM" => "Instagram", "FACEBOOK" => "Facebook", "WIKIPEDIA" => "Wikipedia", "YOUTUBE" => "YouTube", "TIKTOK" => "TikTok", _ => name.clone() }
+}
+
+/// Spotify-style bottom About card on an artist's page: photo, rank badge, monthly listeners, bio preview; click opens full About modal.
+fn draw_life(mut v: ui.View<Msg>, look: Look, s: State, l: List) {
     v.col("title", ui.Box { h: px(62.0), justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 14.0 } }) { v => line(mut v, "t", "About", .Fill, type_of(23.0, HALF, TEXT)) }
-    let w = std.f32.min(s.inner_w(), 820.0)
+    let w = std.f32.min(s.inner_w(), 780.0)
     let text = l.about.replace("\n", " ")
-    // As much as fits on three lines, up to the end of a word.
-    let most = (w / 7.4 * 2.7).to_u64()
-    let short = text.len() > most
-    if short {
+    let most: u64 = 240
+    if text.len() > most {
         text = text[0..text.floor_char_boundary(most)].clone()
         text = "${text[0..text.rfind(" ") ?? text.len()]}…"
     }
-    v.col("life", ui.Box { w: px(w), h: px(72.0) }) { v =>
-        if short { v.on_click(.Life) }
-        v.text_box("t", text, .Fill, px(72.0), v.style(type_of(15.0, REGULAR, if short && !s.rolling && v.hover_within(v.scope_id()) { TEXT } else { 0xb9adaf })))
+    let hot = !s.rolling && v.hover_within(v.scope_id().child("life"))
+    let z = v.spring("life_${l.uri}", if hot { 1.0 } else { 0.0 }, ui.motion.SWIFT)
+    let pic = 168.0 + 7.0 * z
+    let card_st = v.style(ui.Style { radius: 12.0, bg: .Some(white(0.05 + 0.04 * z)), border_w: 1.0, border: .Some(white(0.08 + 0.08 * z)) })
+    v.row("life", ui.Box { w: px(w), h: px(224.0), gap: 24.0, align: .Center, pad: ui.Insets.all(22.0), style: card_st }) { v =>
+        v.on_click(.Life)
+        if !l.cover.is_empty() {
+            v.col("frame", ui.Box { w: px(168.0), h: px(168.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 12.0, clip_children: true }) }) { v =>
+                cover(mut v, look, "c", l.cover, l.name, pic, 12.0)
+            }
+        }
+        v.col("body", ui.Box { h: .Fill, gap: 8.0, justify: .Center }) { v =>
+            v.row("top", ui.Box { gap: 12.0, align: .Center }) { v =>
+                if l.world_rank > 0 {
+                    v.row("rank", ui.Box { w: .Hug, h: px(26.0), align: .Center, pad: ui.Insets.xy(11.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x2e77d0)) }) }) { v =>
+                        v.text("r", "#${l.world_rank} in the world", v.style(type_of(12.5, BOLD, 0xffffff)))
+                    }
+                }
+                if l.listeners > 0 { line(mut v, "m", "${count(l.listeners)} monthly listeners", .Fill, type_of(15.5, BOLD, 0xffffff)) }
+            }
+            if !text.is_empty() { v.text_box("t", text, .Fill, px(84.0), v.style(type_of(14.5, REGULAR, 0xd0c6c8))) }
+            let extra = if l.links.len() > 0 { "See full bio, stats & ${l.links.len()} links" } else { "See full bio & stats" }
+            line(mut v, "more", extra, .Fill, type_of(13.5, HALF, if hot { 0xffffff } else { BRIGHT }))
+        }
     }
 }
 

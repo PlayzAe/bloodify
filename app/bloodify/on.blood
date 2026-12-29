@@ -298,6 +298,11 @@ priv fn State.happen(mut s: State, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if n > 0 { s.palette = .Some(Palette { at: (p.at + (if down { 1 } else { n - 1 })) % n, ..p.clone() }) }
         }
         .Life => s.dialog = .Some(.Life)
+        .OpenLink(url) => {
+            if url.starts_with("https://") && url.len() <= 512 && !url.contains(" ") && !url.contains("\n") && !url.contains("\r") {
+                s.wishes.push(.Browse(url))
+            }
+        }
         .AskedMove(down) => if s.asking {
             // Up from the first is the field again.
             let n = s.searches.len()

@@ -135,8 +135,10 @@ test "facts of a song read back, and only whole and fresh ones" {
 }
 
 test "an artist's overview: listeners, and a life without its HTML" {
-    let v = std.json.decode<std.json.Value>("{\"data\":{\"artistUnion\":{\"stats\":{\"monthlyListeners\":7555702},\"profile\":{\"biography\":{\"text\":\"Rock &amp; roll with <a href=\\\"spotify:artist:x\\\">friends</a>.<br><br>It&#39;s loud.\"}},\"headerImage\":{\"data\":{\"sources\":[{\"url\":\"https://small\",\"width\":300},{\"url\":\"https://wide\",\"width\":2660}]}}}}}")?
+    let v = std.json.decode<std.json.Value>("{\"data\":{\"artistUnion\":{\"stats\":{\"monthlyListeners\":7555702,\"followers\":123456,\"worldRank\":42,\"topCities\":{\"items\":[{\"city\":\"London\",\"country\":\"GB\",\"numberOfListeners\":50000}]}},\"profile\":{\"biography\":{\"text\":\"Rock &amp; roll with <a href=\\\"spotify:artist:x\\\">friends</a>.<br><br>It&#39;s loud.\"},\"externalLinks\":{\"items\":[{\"name\":\"INSTAGRAM\",\"url\":\"https://instagram.com/band\"},{\"name\":\"BAD\",\"url\":\"javascript:alert(1)\"}]}},\"headerImage\":{\"data\":{\"sources\":[{\"url\":\"https://small\",\"width\":300},{\"url\":\"https://wide\",\"width\":2660}]}}}}}")?
     let o = read_overview(v)
-    assert o.listeners == 7_555_702 && o.banner == "https://wide"
+    assert o.listeners == 7_555_702 && o.followers == 123_456 && o.world_rank == 42 && o.banner == "https://wide"
+    assert o.top_cities == [("London, GB", 50_000)]
+    assert o.links == [("INSTAGRAM", "https://instagram.com/band")]
     assert o.bio == "Rock & roll with friends.\nIt's loud."
 }

@@ -138,6 +138,7 @@ pub enum Msg {
     PaletteMove(bool)
     AskedMove(bool)
     Life
+    OpenLink(str)
     AskedPick
     PalettePick(u64)
     Query(str)

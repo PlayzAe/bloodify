@@ -219,6 +219,10 @@ pub struct Overview {
     /// The wide picture on top of the page; "" when they have none.
     pub banner: str = ""
     pub listeners: u64 = 0
+    pub followers: u64 = 0
+    pub world_rank: u64 = 0
+    pub top_cities: Vec<(str, u64)> = []
+    pub links: Vec<(str, str)> = []
     /// Their life in plain text, a line for each paragraph.
     pub bio: str = ""
 }
@@ -231,13 +235,32 @@ pub fn Session.overview(mut s: Session, artist: Uri) -> Overview needs { World }
     read_overview(v)
 }
 fn read_overview(v: std.json.Value) -> Overview {
-    let out = Overview { listeners: number_at(v, "data/artistUnion/stats/monthlyListeners"), bio: plain(text_at(v, "data/artistUnion/profile/biography/text")) }
+    let out = Overview {
+        listeners: number_at(v, "data/artistUnion/stats/monthlyListeners"),
+        followers: number_at(v, "data/artistUnion/stats/followers"),
+        world_rank: number_at(v, "data/artistUnion/stats/worldRank"),
+        bio: plain(text_at(v, "data/artistUnion/profile/biography/text")),
+    }
     let wide: u32 = 0
     for at in ["data/artistUnion/headerImage/data/sources", "data/artistUnion/visuals/headerImage/sources"] {
         for c in pictures_at(v, at) { if out.banner.is_empty() || c.width > wide {
             out.banner = c.url.clone()
             wide = c.width
         } }
+    }
+    let city_path = "data/artistUnion/stats/topCities/items"
+    for i in 0..std.num.min(count_at(v, city_path), 5) {
+        let city = text_at(v, "$city_path/$i/city")
+        let country = text_at(v, "$city_path/$i/country")
+        let n = number_at(v, "$city_path/$i/numberOfListeners")
+        if !city.is_empty() && n > 0 { out.top_cities.push((if country.is_empty() { city } else { "$city, $country" }, n)) }
+    }
+    for i in 0..count_at(v, "data/artistUnion/profile/externalLinks/items") {
+        let name = text_at(v, "data/artistUnion/profile/externalLinks/items/$i/name")
+        let url = text_at(v, "data/artistUnion/profile/externalLinks/items/$i/url")
+        if !name.is_empty() && url.starts_with("https://") && url.len() <= 512 && !url.contains(" ") && !url.contains("\n") && !url.contains("\r") && out.links.len() < 8 {
+            out.links.push((name, url))
+        }
     }
     out
 }

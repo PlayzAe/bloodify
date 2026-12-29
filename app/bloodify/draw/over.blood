@@ -144,9 +144,9 @@ fn big_field(mut v: ui.View<Msg>, key: str, label: str, value: str, send: (move 
     v.on_key(.Escape, ui.Mods {}, .Close)
 }
 
-fn draw_dialog(mut v: ui.View<Msg>, s: State, d: Dialog) {
+fn draw_dialog(mut v: ui.View<Msg>, look: Look, s: State, d: Dialog) {
     if d is .Life {
-        draw_whole_life(mut v, s)
+        draw_whole_life(mut v, look, s)
         return
     }
     if d is .Credits {
@@ -235,25 +235,71 @@ fn draw_credits(mut v: ui.View<Msg>, s: State) {
     }
 }
 
-/// All that Spotify tells of an artist's life.
-fn draw_whole_life(mut v: ui.View<Msg>, s: State) {
+/// All that Spotify tells of an artist: photo, rank, followers, monthly listeners, top cities, social links, and full biography.
+fn draw_whole_life(mut v: ui.View<Msg>, look: Look, s: State) {
     let .Some(l) = s.open_list() else { return }
-    draw_behind(mut v, 0.72)
-    let w = std.f32.min(620.0, s.w - 40.0)
-    // About as high as the words need.
-    let need: f32 = 110.0
-    for p in l.about.split("\n") { need += (p.len().to_f32() * 7.6 / (w - 56.0)).ceil() * 20.0 + 12.0 }
-    let h = std.f32.min(need, std.f32.min(560.0, s.h - 80.0))
-    float(mut v, "life", (s.w - w) * 0.5, std.f32.max((s.h - h) * 0.4, 8.0), w, h) { v =>
-        v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 20.0 } }) { v =>
-            v.row("head", ui.Box { h: px(48.0), pad: ui.Insets { left: 28.0, top: 0.0, right: 20.0, bottom: 0.0 } }) { v =>
-                line(mut v, "t", l.name, .Fill, type_of(21.0, BOLD, TEXT))
-                v.describe_heading()
+    draw_behind(mut v, 0.78)
+    let w = std.f32.min(760.0, s.w - 48.0)
+    let h = std.f32.min(620.0, s.h - 64.0)
+    float(mut v, "life", (s.w - w) * 0.5, std.f32.max((s.h - h) * 0.45, 16.0), w, h) { v =>
+        v.col("in", ui.Box { h: .Fill, pad: ui.Insets.all(24.0), gap: 14.0 }) { v =>
+            v.row("head", ui.Box { h: px(56.0), gap: 14.0, align: .Center }) { v =>
+                if !l.cover.is_empty() { cover(mut v, look, "c", l.cover, l.name, 52.0, 26.0) }
+                v.col("w", ui.Box { gap: 4.0 }) { v =>
+                    line(mut v, "t", l.name, .Fill, type_of(22.0, BOLD, 0xffffff))
+                    v.describe_heading()
+                    if l.world_rank > 0 {
+                        v.row("rank", ui.Box { w: .Hug, h: px(22.0), align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { corners: .Capsule, bg: .Some(ink(0x2e77d0)) }) }) { v =>
+                            v.text("r", "#${l.world_rank} in the world", v.style(type_of(12.0, BOLD, 0xffffff)))
+                        }
+                    }
+                }
                 icon(mut v, s.way(), "x", "xmark", "Close", 32.0, 12.0, DIM, .Close)
             }
-            v.scroll("body", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(28.0, 0.0) }) { v =>
-                let parts = l.about.split("\n")
-                for i in 0..parts.len() { v.item_styled(i, parts[i], v.style(type_of(15.0, REGULAR, 0xd9cfd0))) }
+            v.rect("div", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.08)) }) })
+            v.scroll("body", ui.Box { h: .Fill, gap: 16.0 }) { v =>
+                v.row("cols", ui.Box { gap: 28.0, align: .Start }) { v =>
+                    v.col("stats", ui.Box { w: px(220.0), gap: 14.0 }) { v =>
+                        if l.followers > 0 {
+                            v.col("fol", ui.Box { gap: 2.0 }) { v =>
+                                line(mut v, "n", count(l.followers), .Fill, type_of(26.0, BOLD, 0xffffff))
+                                line(mut v, "l", "Followers", .Fill, type_of(13.0, REGULAR, DIM))
+                            }
+                        }
+                        if l.listeners > 0 {
+                            v.col("lis", ui.Box { gap: 2.0 }) { v =>
+                                line(mut v, "n", count(l.listeners), .Fill, type_of(26.0, BOLD, 0xffffff))
+                                line(mut v, "l", "Monthly Listeners", .Fill, type_of(13.0, REGULAR, DIM))
+                            }
+                        }
+                        if !l.top_cities.is_empty() {
+                            v.rect("d1", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+                            for i in 0..l.top_cities.len() {
+                                v.col_at("city", i, ui.Box { gap: 1.0 }) { v =>
+                                    line(mut v, "c", l.top_cities[i].name, .Fill, type_of(14.0, HALF, TEXT))
+                                    line(mut v, "v", l.top_cities[i].url, .Fill, type_of(12.5, REGULAR, DIM))
+                                }
+                            }
+                        }
+                        if !l.links.is_empty() {
+                            v.rect("d2", ui.Box { h: px(1.0), style: v.style(ui.Style { bg: .Some(white(0.07)) }) })
+                            for i in 0..l.links.len() {
+                                v.row_at("lnk", i, ui.Box { h: px(32.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: v.style(ui.Style { radius: 8.0, bg: .Some(white(0.04)), hover_bg: .Some(white(0.10)), border_w: 1.0, border: .Some(white(0.08)) }) }) { v =>
+                                    v.on_click(.OpenLink(l.links[i].url.clone()))
+                                    symbol(mut v, s.way(), "i", "link", 16.0, 12.0, 2, ink(DIM))
+                                    line(mut v, "t", link_label(l.links[i].name), .Fill, type_of(14.0, HALF, TEXT))
+                                }
+                            }
+                        }
+                    }
+                    v.col("bio", ui.Box { gap: 10.0 }) { v =>
+                        let parts = l.about.split("\n")
+                        for i in 0..parts.len() {
+                            let p = parts[i].trim()
+                            if !p.is_empty() { v.item_styled(i, p, v.style(type_of(14.5, REGULAR, 0xd8cfd0))) }
+                        }
+                    }
+                }
             }
         }
     }

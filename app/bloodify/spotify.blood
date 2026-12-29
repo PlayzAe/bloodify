@@ -884,6 +884,10 @@ priv fn Desk.list(mut d: Desk, mut s: librespot.Session, uri: str, news: std.syn
             if o != (librespot.Overview {}) { d.overviews.insert(uri.clone(), o.clone()) }
             l.banner = if o.banner.is_empty() { "none" } else { o.banner.clone() }
             l.listeners = o.listeners
+            l.followers = o.followers
+            l.world_rank = o.world_rank
+            l.top_cities = [WebLink { name: city.clone(), url: "${count(n)} listeners" } for (city, n) in o.top_cities]
+            l.links = [WebLink { name: n.clone(), url: w.clone() } for (n, w) in o.links]
             l.about = o.bio.clone()
             d.show(mut s, l.clone(), rows, news)?
             for (name, us) in [("Albums", a.albums), ("Singles and EPs", a.singles), ("Appears on", a.appears_on)] {
