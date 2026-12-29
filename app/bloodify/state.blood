@@ -574,6 +574,8 @@ pub struct State {
     pub dj_count: u64 = 0
     pub dj_artist_idx: u64 = 0
     pub skip_seq: u64 = 0
+    /// Between a quick skip and the song's start: what the player tells is of a song that was left.
+    pub settling: bool = false
     pub home_tab: u8 = 0
     pub artist_asked: str = ""
     pub credits_asked: str = ""

@@ -190,7 +190,7 @@ fn draw_parts(mut v: ui.View<Msg>, look: Look, s: State, side: f32) {
             slider(mut v, s.way(), "volume", "Volume", if s.muted { 0.0 } else { s.volume }, 84.0) { x => .Volume(x) }
             if std.os.target() is .Windows { icon(mut v, s.way(), "mini", "pip", "Open Miniplayer", 30.0, 14.0, DIM, .Miniplayer) }
             icon(mut v, s.way(), "full", "arrow.up.left.and.arrow.down.right", "Full screen", 30.0, 14.0, DIM, .Fullscreen)
-            v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.VolumeBy(0.0 - dy * 0.0022)) } else { .Pass } }
+            v.on_input { move e => if e.kind is .Wheel { dy, .. } { .Send(.VolumeBy(0.0 - dy * (if std.os.target() is .Windows { 0.0013 } else { 0.0022 }))) } else { .Pass } }
         }
     }
 }

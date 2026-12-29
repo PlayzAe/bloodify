@@ -890,6 +890,7 @@ fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
     }
     let uri = song.uri.clone()
     s.skip_seq += 1
+    s.settling = false
     s.ticket += 1
     s.playing = s.ticket
     s.ready = .None
@@ -908,6 +909,10 @@ fn State.start(mut s: State, e: Entry, mut cmds: ui.Cmds<Msg>) {
 fn State.queue_play(mut s: State, e: Entry, rapid: bool, mut cmds: ui.Cmds<Msg>) {
     if rapid {
         s.skip_seq += 1
+        s.settling = true
+        s.ticket += 1
+        s.playing = s.ticket
+        s.ready = .None
         s.play = Play { song: .Some(e.song), on: true, loading: true }
         s.halt = .None
         s.loop_a_ms = .None

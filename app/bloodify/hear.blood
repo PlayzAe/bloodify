@@ -162,7 +162,7 @@ priv fn State.learn(mut s: State, move n: News, mut cmds: ui.Cmds<Msg>) {
             s.play.trouble = ""
             s.play.loading = true
             s.orders.push(.Play { ticket, uri: "file:$path", from_ms: 0, paused: false })
-            s.say("Fallback stream ($source) — open Bloodify Settings (Ctrl+,) for Spotify's player", .Plain, mut cmds)
+            s.say(if source == "Cache" { "Spotify refused this song just now: a short preview plays instead" } else { "Spotify refused this song just now: a short preview from $source plays instead" }, .Plain, mut cmds)
         }
         .FallbackFailed { ticket, why } => if ticket == s.playing {
             s.stand_still(.Now, why)
@@ -258,6 +258,7 @@ pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
             s.halt = .None
         }
         .Followed(k) => {
+            if s.settling { return }
             // The next song has begun by itself. Should the queue have changed in that very moment, the right one is started.
             if s.sleep_end_track {
                 s.sleep_end_track = false
@@ -304,7 +305,7 @@ pub fn State.told(mut s: State, t: Told, mut cmds: ui.Cmds<Msg>) {
         }
         .Primed => {}
         .Elsewhere(on) => s.play.on = on
-        .Thin(on) => {
+        .Thin(on) => if !s.settling {
             let is = on && s.play.on
             if is && !s.play.loading { s.play.waited = 0 }
             s.play.loading = is

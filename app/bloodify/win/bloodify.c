@@ -1072,11 +1072,19 @@ static void take_place(void) {
 // How many copies the clipboard had seen when the person went to get a key; 0 while nobody does.
 static DWORD g_copies;
 
-// Smooth mouse-wheel momentum on Windows (eases discrete 120-unit wheel notches at 60 FPS).
 #define WAKE_TIMER 0xB100D
 static LRESULT CALLBACK beside(HWND w, UINT m, WPARAM a, LPARAM b, UINT_PTR id, DWORD_PTR data) {
     (void)id; (void)data;
     if (g_tb_msg && m == g_tb_msg) { init_taskbar(); return 0; }
+    if (m == WM_MOUSEWHEEL) {
+        // Everything rolls 70 % further than the toolkit would. What is lost to rounding comes with the next step.
+        static int rest = 0;
+        int by = GET_WHEEL_DELTA_WPARAM(a) * 17 + rest, step = by / 10;
+        rest = by % 10;
+        if (step > 32767) step = 32767;
+        if (step < -32768) step = -32768;
+        return DefSubclassProc(w, m, MAKEWPARAM(GET_KEYSTATE_WPARAM(a), (WORD)(SHORT)step), b);
+    }
     if (m == WM_CLOSE && atomic_load(&g_close_to_tray) && !atomic_load(&g_quitting) && g_tray_added) {
         ShowWindow(w, SW_HIDE);
         atomic_store(&g_visible, false);

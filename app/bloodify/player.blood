@@ -216,6 +216,8 @@ priv fn Deck.hush(mut d: Deck, ring: std.sync.Mutex<Ring>) needs { sound.Mac, li
     d.began = 0
     d.follows = .None
     d.started = false
+    // The next song's start has a clock of its own.
+    d.opening = 0
     d.done = false
     d.turn += 1
     ring.with { mut r =>
@@ -361,6 +363,8 @@ priv fn Deck.obey(mut d: Deck, o: Order, ring: std.sync.Mutex<Ring>, errands: st
         }
         .Resume => {
             d.playing = true
+            // A pause is no time in which the speaker could have begun.
+            if d.opening > 0 { d.opening = std.sys.Clock.now() }
             if d.started && d.speaker is .Some(s) { s.resume() }
         }
         .Seek(ms) => d.seek(ms, ring)

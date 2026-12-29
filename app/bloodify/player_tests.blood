@@ -260,3 +260,46 @@ test "after many skips the lyrics of the last song come first, and nobody asks f
     let words = [u.clone() for a in s.asks if a is .Words(u)]
     assert words == ["spotify:track:w50"] && (s.words is .Loading)
 }
+
+test "a speaker that was left before its first sound is not blamed under the next song" {
+    provide { std.sys.Host, sound.Mac, librespot.MacCalls, librespot.Web.Mac, librespot.Disk.None, librespot.Journal.Quiet } {
+        counting("o.wav", 44_100, 0, 7)?
+        let b = bench()
+        b.say(.Play { ticket: 1, uri: "file:$T/o.wav", from_ms: 0, paused: false })
+        for _ in 0u64..5 { b.now = b.deck.turn(b.ring, b.errands, b.told) }
+        assert b.deck.opening > 0
+        // It was told to start long ago, and nobody has heard it yet, when the next song is chosen and takes its time.
+        b.deck.opening = 1
+        b.say(.Play { ticket: 2, uri: "spotify:track:slow", from_ms: 0, paused: false })
+        for _ in 0u64..5 { b.now = b.deck.turn(b.ring, b.errands, b.told) }
+        assert !b.tales().any({ t => t is .Failed { .. } })
+        b.end()
+    }
+}
+
+test "while somebody skips, the end of the song they left does not skip once more" {
+    let s = State {}
+    let cmds = ui.Cmds.new<Msg>()
+    let ids = [s.lib.songs.put(Song { uri: "spotify:track:g$i", name: "G$i", by: "A", ms: 180_000 }) for i in 0u64..20]
+    s.lib.fresh(List { uri: LIKED, name: "Liked Songs", total: 20, rows: [Row { song: ids[i], mark: "g$i" } for i in 0u64..20] })
+    on(mut s, .PlayList { uri: LIKED, mixed: false }, mut cmds)
+    let left = s.playing
+    let after = if s.ready is .Some((k, _)) { k } else { 0 }
+    on(mut s, .Next, mut cmds)
+    on(mut s, .Next, mut cmds)
+    let stopped = s.play.song
+    s.orders = []
+    s.told(.Ended(left), mut cmds)
+    s.told(.Followed(after), mut cmds)
+    s.told(.Thin(false), mut cmds)
+    s.told(.Failed { ticket: left, why: "no key", passing: false, refused: .Now }, mut cmds)
+    assert s.play.song == stopped && s.play.loading && s.halt is .None
+    assert s.orders.is_empty() && !s.asks.any({ a => a is .Fallback { .. } })
+    let seq = s.skip_seq
+    on(mut s, .PlayDebounced(seq), mut cmds)
+    assert s.play.song == stopped && !s.settling
+    // From here on the end of this song is the end of this song.
+    let now = s.playing
+    s.told(.Ended(now), mut cmds)
+    assert s.play.song != stopped
+}
