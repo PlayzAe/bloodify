@@ -596,6 +596,15 @@ static DWORD g_copies;
 #define WAKE_TIMER 0xB100D
 static LRESULT CALLBACK beside(HWND w, UINT m, WPARAM a, LPARAM b, UINT_PTR id, DWORD_PTR data) {
     (void)id; (void)data;
+    if (m == WM_MOUSEWHEEL) {
+        // Everything rolls 70 % further than the toolkit would. What is lost to rounding comes with the next step.
+        static int rest = 0;
+        int by = GET_WHEEL_DELTA_WPARAM(a) * 17 + rest, step = by / 10;
+        rest = by % 10;
+        if (step > 32767) step = 32767;
+        if (step < -32768) step = -32768;
+        return DefSubclassProc(w, m, MAKEWPARAM(GET_KEYSTATE_WPARAM(a), (WORD)(SHORT)step), b);
+    }
     if (m == WM_RBUTTONDOWN || m == WM_RBUTTONUP) {
         // The toolkit leaves the right button alone. Here it goes the way of the left one: 4 is down, 5 is up, the place in
         // sixteenths of a point, the button from bit 16 on.
