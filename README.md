@@ -34,7 +34,8 @@
 - [What it does](#what-it-does)
 - [On a Mac](#on-a-mac): [install](#install), [build](#build-it-on-a-mac)
 - [On Windows](#on-windows): [build](#build-it-on-windows), [tests](#tests-on-windows)
-- [Some accounts cannot play](#some-accounts-cannot-play)
+- [Skipping fast](#skipping-fast)
+- [Which accounts can play](#which-accounts-can-play): [Spotify's player](#spotifys-player)
 - [Keys](#keys)
 - [Privacy](#privacy)
 - [How it is put together](#how-it-is-put-together)
@@ -173,16 +174,43 @@ Please run these before you send a change. `blood`, `clang` and `lld-link` have 
 
 GitHub runs the same ones, and builds the program, for each pull request against `windows`.
 
-## Some accounts cannot play
+## Skipping fast
 
-Spotify is closing the way Bloodify gets songs, account by account. Every player built on librespot has [the same problem](https://github.com/librespot-org/librespot/issues/1649). On an account it has reached, you can sign in and see your library, but Spotify's songs don't play, even with Premium. It isn't a ban, and Spotify's own apps keep working.
+You can press Next as often and as quickly as you like: Bloodify plays the song you stop on.
 
-Bloodify finds out as you sign in, says so, and offers another way: **Settings › Spotify's player**. Songs then play through [Spotify Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own small player, beside Bloodify. You set it up once:
+Every song of Spotify's is locked, and Spotify gives out the key for each. Ask for too many at once and it gives none for a while, to any player built this way. Bloodify used to ask for every song you passed, so skipping quickly could stop the music. Now it asks for few:
 
-1. Make a free key on [Spotify's page](https://developer.spotify.com/dashboard/soloist) and copy it. Bloodify takes it from the clipboard as you come back, or you paste it. It stays in your Keychain.
+- While you skip, only the picture and the name change. The song is asked for when you stop for a third of a second.
+- Songs you passed are taken out of the line. Only the one you stopped on and the one after it are opened.
+- Keys are half a second apart, and those it has are remembered until you close Bloodify, never on the disk.
+- If Spotify still wants a pause, only the new song waits. Your library, search and lyrics go on.
+
+This does not lift Spotify's limit; it stays below it.
+
+## Which accounts can play
+
+| Your account | Spotify's songs | Songs from your folders |
+| --- | --- | --- |
+| Premium | Yes | Yes |
+| Premium, but closed by Spotify for players like this one | With Spotify's player, see below | Yes |
+| Free | No | Yes, without signing in |
+
+Spotify is closing the way Bloodify gets songs, account by account. Every player built on librespot has [the same problem](https://github.com/librespot-org/librespot/issues/1649). On an account it has reached, you can sign in and see your library, but Spotify gives no keys, even with Premium. It isn't a ban, and Spotify's own apps keep working. Most people never need what follows: if your songs play, you are done.
+
+When Spotify refuses a song, Bloodify tries these by itself, in this order:
+
+1. The same song from your own folders.
+2. Spotify's player, if you have set it up.
+3. A short preview from iTunes or Deezer. That is an excerpt, not the whole song.
+
+### Spotify's player
+
+For whole songs on a closed account there is **Settings › Spotify's player**. Songs then play through [Spotify Soloist](https://developer.spotify.com/documentation/soloist), Spotify's own small player, beside Bloodify. You set it up once:
+
+1. Make a free key on [Spotify's page](https://developer.spotify.com/dashboard/soloist) and copy it. Bloodify takes it from the clipboard as you come back, or you paste it. It stays in your Keychain; on Windows it is enciphered for your account.
 2. Bloodify downloads Soloist from Spotify.
 3. Choose "Bloodify" once among the devices in Spotify's app, on the same network.
-4. Allow System Audio Recording, if you want the visualizers and the equalizer. Only Soloist is heard, and nothing is recorded.
+4. On a Mac, allow System Audio Recording, if you want the visualizers and the equalizer. Only Soloist is heard, and nothing is recorded. Windows doesn't ask.
 
 It needs Premium, takes some more memory, and Spotify may refuse single accounts there too.
 
