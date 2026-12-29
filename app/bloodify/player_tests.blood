@@ -233,3 +233,30 @@ test "with crossfade the next song begins under the last seconds of the old one,
         b.end()
     }
 }
+
+test "after many skips the lyrics of the last song come first, and nobody asks for the others" {
+    let d = Desk { config: librespot.Config {} }
+    let deck: std.sync.Channel<ToPlayer> = std.sync.Channel.unbounded()
+    for i in 0u64..40 {
+        d.pending.push(.Ask(.List("spotify:artist:$i")))
+        d.pending.push(.Ask(.Credits("spotify:track:$i")))
+        d.pending.push(.Ask(.Words("spotify:track:$i")))
+    }
+    assert d.pick(deck) is .Some(.Ask(.Words(u))) && u == "spotify:track:39"
+    // The pages stay, and one question about credits.
+    assert d.pending.len() == 41
+    std.sync.Channel.release(move deck)
+
+    let s = State { right: .Now, who: .In { name: "x" } }
+    let cmds = ui.Cmds.new<Msg>()
+    let ids = [s.lib.songs.put(Song { uri: "spotify:track:w$i", name: "W$i", by: "A$i", by_uris: ["spotify:artist:w$i"], ms: 180_000 }) for i in 0u64..60]
+    s.lib.fresh(List { uri: LIKED, name: "Liked Songs", total: 60, rows: [Row { song: ids[i], mark: "w$i" } for i in 0u64..60] })
+    on(mut s, .PlayList { uri: LIKED, mixed: false }, mut cmds)
+    s.asks = []
+    for _ in 0u64..50 { on(mut s, .Next, mut cmds) }
+    assert s.asks.is_empty()
+    let seq = s.skip_seq
+    on(mut s, .PlayDebounced(seq), mut cmds)
+    let words = [u.clone() for a in s.asks if a is .Words(u)]
+    assert words == ["spotify:track:w50"] && (s.words is .Loading)
+}

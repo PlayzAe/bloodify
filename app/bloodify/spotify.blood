@@ -322,7 +322,7 @@ priv fn Desk.try_keys(mut d: Desk, mut s: librespot.Session, news: std.sync.Chan
 }
 
 /// What to do next: songs for the player first, then changes and questions in their order. Of several searches only the last,
-/// and of several songs only the last two: the one that is to play and the one after it. The others were skipped.
+/// so with lyrics and credits, and of several songs only the last two: the one that is to play and the one after it. The others were skipped.
 fn Desk.pick(mut d: Desk, deck: std.sync.Channel<ToPlayer>) -> Option<ToLibrary> {
     if d.pending.is_empty() { return .None }
     let songs: u64 = 0
@@ -335,20 +335,23 @@ fn Desk.pick(mut d: Desk, deck: std.sync.Channel<ToPlayer>) -> Option<ToLibrary>
         }
         songs -= 1
     }
-    let last_find: Option<u64> = .None
-    for i in 0..d.pending.len() { if d.pending[i] is .Ask(.Find { .. }) { last_find = .Some(i) } }
-    let i: u64 = 0
-    while i < d.pending.len() {
-        if d.pending[i] is .Ask(.Find { .. }) && last_find != .Some(i) {
-            let _ = (try d.pending.remove(i)).ok() ?? return .None
-            if last_find is .Some(k) { last_find = .Some(k - 1) }
-        } else { i += 1 }
+    // From the last to the first: of each such question only the one that comes last is still wanted.
+    let seen: [bool; 4] = [false; 4]
+    let i = d.pending.len()
+    while i > 0 {
+        i -= 1
+        let k = only_last(d.pending[i])
+        if k > 0 && seen[k] { let _ = (try d.pending.remove(i)).ok() ?? return .None } else { seen[k] = true }
     }
     let first = d.pending.find_index({ x => (x is .Errand(_) || x is .Quit) && !d.holds(x) })
-    let at = if first is .Some(i) { i } else { d.pending.find_index({ x => !d.holds(x) }) ?? return .None }
+    // The words of the song that plays are looked at now; pages can wait for them.
+    let words = d.pending.find_index({ x => x is .Ask(.Words(_)) })
+    let at = if first is .Some(i) { i } else if words is .Some(i) { i } else { d.pending.find_index({ x => !d.holds(x) }) ?? return .None }
     let x = (try d.pending.remove(at)).ok() ?? return .None
     .Some(x)
 }
+
+priv fn only_last(x: ToLibrary) -> u64 { match x { .Ask(.Find { .. }) => 1, .Ask(.Words(_)) => 2, .Ask(.Credits(_)) => 3, _ => 0 } }
 
 fn Desk.holds(d: Desk, x: ToLibrary) -> bool { if x is .Errand(.Open(u)) { d.held_back.contains(u) } else { false } }
 

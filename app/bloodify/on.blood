@@ -912,7 +912,9 @@ fn State.queue_play(mut s: State, e: Entry, rapid: bool, mut cmds: ui.Cmds<Msg>)
         s.halt = .None
         s.loop_a_ms = .None
         s.loop_b_ms = .None
-        s.want_words()
+        // Its lyrics, credits and artist are asked for when it stays: `start` does so.
+        s.words_of = .None
+        s.words = .None
         cmds.after(std.time.millis(350), .PlayDebounced(s.skip_seq))
     } else {
         s.start(e, mut cmds)
